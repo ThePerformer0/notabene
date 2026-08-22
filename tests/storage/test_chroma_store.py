@@ -15,6 +15,7 @@ from notabene.storage.chroma_store import (
     delete_document,
     document_exists,
     get_chroma_client,
+    get_document_full_text,
     get_or_create_collection,
     list_documents,
     search,
@@ -381,3 +382,51 @@ def test_list_documents_empty_collection_returns_empty_list(
 ) -> None:
     """Verify that list_documents on an empty collection returns an empty list."""
     assert list_documents(chroma_collection) == []
+
+
+def test_get_document_full_text_concatenates_in_chunk_index_order(
+    chroma_collection: Collection,
+) -> None:
+    """Verify that get_document_full_text reconstructs text in ascending chunk_index order even if inserted out of order."""
+    meta = DocumentMetadata(
+        document_id="doc-ordered",
+        source_type="pdf",
+        source="ordered.pdf",
+        title="Ordered Document",
+    )
+
+    chunk0 = EmbeddedChunk(
+        chunk=TextChunk(index=0, text="First paragraph.", start_offset=0, end_offset=16, char_count=16),
+        embedding=[0.1] * 4,
+        model_name="test",
+        embedding_dim=4,
+    )
+    chunk1 = EmbeddedChunk(
+        chunk=TextChunk(index=1, text="Second paragraph.", start_offset=16, end_offset=33, char_count=17),
+        embedding=[0.2] * 4,
+        model_name="test",
+        embedding_dim=4,
+    )
+    chunk2 = EmbeddedChunk(
+        chunk=TextChunk(index=2, text="Third paragraph.", start_offset=33, end_offset=49, char_count=16),
+        embedding=[0.3] * 4,
+        model_name="test",
+        embedding_dim=4,
+    )
+
+    # Insert in deliberately scrambled order: 2, 0, 1
+    store_embedded_chunks([chunk2], meta, chroma_collection)
+    store_embedded_chunks([chunk0], meta, chroma_collection)
+    store_embedded_chunks([chunk1], meta, chroma_collection)
+
+    full_text = get_document_full_text("doc-ordered", chroma_collection)
+
+    expected = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph."
+    assert full_text == expected
+
+
+def test_get_document_full_text_unknown_id_returns_empty_string(
+    chroma_collection: Collection,
+) -> None:
+    """Verify that get_document_full_text returns an empty string when document_id is not indexed."""
+    assert get_document_full_text("nonexistent-doc-id", chroma_collection) == ""

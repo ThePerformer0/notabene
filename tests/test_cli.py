@@ -8,6 +8,11 @@ import pytest
 from typer.testing import CliRunner
 
 from notabene.cli import app
+from notabene.generation.ollama_client import (
+    Citation,
+    RAGAnswer,
+    StructuredSummary,
+)
 from notabene.ingestion.exceptions import (
     InvalidURLError,
     PDFEncryptedError,
@@ -333,3 +338,230 @@ def test_list_documents_empty_shows_clear_message(monkeypatch: pytest.MonkeyPatc
 
     assert result.exit_code == 0
     assert "Aucun document indexé" in result.output
+
+
+def test_summarize_pdf_path_calls_extract_then_summarize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that providing an existing PDF file path calls extract_pdf then summarize_document."""
+    pdf_file = tmp_path / "paper.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 dummy")
+
+    fake_extracted = ExtractedPDF(
+        source_path=pdf_file,
+        title="Attention Paper",
+        author="Vaswani",
+        page_count=1,
+        pages=[],
+        full_text="Transformers text content.",
+        file_hash="hash123",
+        extracted_at=datetime.now(timezone.utc),
+    )
+    fake_summary = StructuredSummary(
+        problem="Problème X",
+        method="Méthode Y",
+        key_result="Résultat Z",
+        limitations="Limites W",
+        raw_response="Raw",
+    )
+
+    mock_ollama_check = MagicMock(return_value=True)
+    mock_extract = MagicMock(return_value=fake_extracted)
+    mock_get_text = MagicMock()
+    mock_summarize = MagicMock(return_value=fake_summary)
+
+    monkeypatch.setattr("notabene.cli.check_ollama_available", mock_ollama_check)
+    monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
+    monkeypatch.setattr("notabene.cli.get_document_full_text", mock_get_text)
+    monkeypatch.setattr("notabene.cli.summarize_document", mock_summarize)
+
+    result = runner.invoke(app, ["summarize", str(pdf_file)])
+
+    assert result.exit_code == 0
+    mock_extract.assert_called_once_with(pdf_file)
+    mock_get_text.assert_not_called()
+    mock_summarize.assert_called_once_with("Transformers text content.", model_name="llama3.1:8b")
+
+
+def test_summarize_document_id_calls_get_full_text_then_summarize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify that providing a document_id calls get_document_full_text then summarize_document."""
+    fake_summary = StructuredSummary(
+        problem="Question de recherche",
+        method="RAG local",
+        key_result="Performance élevée",
+        limitations="Mémoire RAM",
+        raw_response="Raw",
+    )
+
+    mock_ollama_check = MagicMock(return_value=True)
+    mock_extract = MagicMock()
+    mock_get_text = MagicMock(return_value="Full document reconstructed text content.")
+    mock_summarize = MagicMock(return_value=fake_summary)
+
+    monkeypatch.setattr("notabene.cli.check_ollama_available", mock_ollama_check)
+    monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
+    monkeypatch.setattr("notabene.cli.get_document_full_text", mock_get_text)
+    monkeypatch.setattr("notabene.cli.summarize_document", mock_summarize)
+
+    result = runner.invoke(app, ["summarize", "doc-hash-abcdef123456"])
+
+    assert result.exit_code == 0
+    mock_extract.assert_not_called()
+    mock_get_text.assert_called_once()
+    mock_summarize.assert_called_once_with(
+        "Full document reconstructed text content.", model_name="llama3.1:8b"
+    )
+
+
+def test_summarize_unknown_document_id_shows_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that an unknown document_id prints an error message, exits with code 1, and skips LLM."""
+    mock_ollama_check = MagicMock(return_value=True)
+    mock_get_text = MagicMock(return_value="")
+    mock_summarize = MagicMock()
+
+    monkeypatch.setattr("notabene.cli.check_ollama_available", mock_ollama_check)
+    monkeypatch.setattr("notabene.cli.get_document_full_text", mock_get_text)
+    monkeypatch.setattr("notabene.cli.summarize_document", mock_summarize)
+
+    result = runner.invoke(app, ["summarize", "unknown-doc-id"])
+
+    assert result.exit_code != 0
+    assert "Aucun document trouvé" in result.output
+    mock_summarize.assert_not_called()
+
+
+def test_summarize_displays_all_four_sections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that summarize displays all four structured summary sections in output."""
+    pdf_file = tmp_path / "paper.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 dummy")
+
+    fake_extracted = ExtractedPDF(
+        source_path=pdf_file,
+        title="Quantum Computing",
+        author="Alice",
+        page_count=1,
+        pages=[],
+        full_text="Quantum text",
+        file_hash="hash-quantum",
+        extracted_at=datetime.now(timezone.utc),
+    )
+    fake_summary = StructuredSummary(
+        problem="Bruit quantique",
+        method="Correction d'erreurs de surface",
+        key_result="Seuil de tolérance atteint",
+        limitations="Scalabilité matérielle",
+        raw_response="Raw",
+    )
+
+    monkeypatch.setattr("notabene.cli.check_ollama_available", lambda: True)
+    monkeypatch.setattr("notabene.cli.extract_pdf", lambda p: fake_extracted)
+    monkeypatch.setattr("notabene.cli.summarize_document", lambda t, model_name: fake_summary)
+
+    result = runner.invoke(app, ["summarize", str(pdf_file)])
+
+    assert result.exit_code == 0
+    assert "Problème" in result.output
+    assert "Bruit quantique" in result.output
+    assert "Méthode" in result.output
+    assert "Correction d'erreurs de surface" in result.output
+    assert "Résultat" in result.output
+    assert "Seuil de tolérance atteint" in result.output
+    assert "Limites" in result.output
+    assert "Scalabilité matérielle" in result.output
+
+
+def test_summarize_ollama_unavailable_shows_clear_message_without_calling_llm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that an unavailable Ollama server exits immediately without extracting PDF or invoking LLM."""
+    pdf_file = tmp_path / "heavy_paper.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 dummy")
+
+    mock_ollama_check = MagicMock(return_value=False)
+    mock_extract = MagicMock()
+    mock_summarize = MagicMock()
+
+    monkeypatch.setattr("notabene.cli.check_ollama_available", mock_ollama_check)
+    monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
+    monkeypatch.setattr("notabene.cli.summarize_document", mock_summarize)
+
+    result = runner.invoke(app, ["summarize", str(pdf_file)])
+
+    assert result.exit_code != 0
+    assert "Ollama n'est pas accessible" in result.output
+    mock_extract.assert_not_called()
+    mock_summarize.assert_not_called()
+
+
+def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that ask displays the generated answer along with cited sources."""
+    fake_citations = [
+        Citation(document_id="doc-1", title="Transformer Paper", source="trans.pdf", chunk_index=2),
+        Citation(document_id="doc-2", title="BERT Paper", source="bert.pdf", chunk_index=0),
+    ]
+    fake_rag_answer = RAGAnswer(
+        answer="Les Transformers utilisent l'auto-attention [Source 1] tandis que BERT est bidirectionnel [Source 2].",
+        citations=fake_citations,
+        context_chunks_used=2,
+        model_name="llama3.1:8b",
+    )
+
+    monkeypatch.setattr("notabene.cli.check_ollama_available", lambda: True)
+    monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: [])
+    monkeypatch.setattr("notabene.cli.answer_with_rag", lambda question, search_results, model_name: fake_rag_answer)
+
+    result = runner.invoke(app, ["ask", "Quelle est la différence entre Transformer et BERT ?"])
+
+    assert result.exit_code == 0
+    assert "Les Transformers utilisent l'auto-attention" in result.output
+    assert "Sources citées" in result.output
+    assert "Transformer Paper" in result.output
+    assert "BERT Paper" in result.output
+    assert "chunk #2" in result.output
+    assert "chunk #0" in result.output
+
+
+def test_ask_no_citations_shows_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that ask displays a warning when answer is generated without citing specific sources."""
+    fake_rag_answer = RAGAnswer(
+        answer="Une réponse générale sans citation directe.",
+        citations=[],
+        context_chunks_used=2,
+        model_name="llama3.1:8b",
+    )
+
+    monkeypatch.setattr("notabene.cli.check_ollama_available", lambda: True)
+    monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: [])
+    monkeypatch.setattr("notabene.cli.answer_with_rag", lambda question, search_results, model_name: fake_rag_answer)
+
+    result = runner.invoke(app, ["ask", "Question générale ?"])
+
+    assert result.exit_code == 0
+    assert "Une réponse générale sans citation directe." in result.output
+    assert "Le modèle n'a cité aucune source spécifique" in result.output
+
+
+def test_ask_ollama_unavailable_shows_clear_message_without_calling_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify that ask checks Ollama availability before running semantic search."""
+    mock_ollama_check = MagicMock(return_value=False)
+    mock_embed = MagicMock()
+    mock_search = MagicMock()
+
+    monkeypatch.setattr("notabene.cli.check_ollama_available", mock_ollama_check)
+    monkeypatch.setattr("notabene.cli.embed_query", mock_embed)
+    monkeypatch.setattr("notabene.cli.chroma_search", mock_search)
+
+    result = runner.invoke(app, ["ask", "Une question ?"])
+
+    assert result.exit_code != 0
+    assert "Ollama n'est pas accessible" in result.output
+    mock_embed.assert_not_called()
+    mock_search.assert_not_called()

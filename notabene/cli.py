@@ -7,9 +7,20 @@ from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 
 from rich.console import Console
+from rich.panel import Panel
 from rich.table import Table
 import typer
 
+from notabene.generation import (
+    DEFAULT_MODEL_NAME,
+    MAX_CONTEXT_CHUNKS,
+    GenerationError,
+    ModelNotFoundError,
+    OllamaUnavailableError,
+    answer_with_rag,
+    check_ollama_available,
+    summarize_document,
+)
 from notabene.ingestion import (
     InvalidURLError,
     PDFCorruptedError,
@@ -44,6 +55,7 @@ from notabene.storage import (
     delete_document,
     document_exists,
     get_chroma_client,
+    get_document_full_text,
     get_or_create_collection,
     list_documents,
     search as chroma_search,
@@ -55,7 +67,7 @@ console = Console()
 
 app = typer.Typer(
     name="notab",
-    help="NotaBene: Local academic research assistant with semantic search.",
+    help="NotaBene: Local academic research assistant with semantic search and RAG.",
     no_args_is_help=True,
 )
 add_app = typer.Typer(
@@ -109,6 +121,9 @@ def handle_cli_errors(func: Callable[P, R]) -> Callable[P, R]:
             StorageError,
             EmptyBatchError,
             CollectionAccessError,
+            GenerationError,
+            ModelNotFoundError,
+            OllamaUnavailableError,
         ) as err:
             console.print(f"[red]Erreur :[/red] {err}")
             raise typer.Exit(code=1) from err
@@ -328,6 +343,117 @@ def list_indexed_documents() -> None:
         )
 
     console.print(table)
+
+
+@app.command(name="summarize")
+@handle_cli_errors
+def summarize_doc(
+    target: str = typer.Argument(..., help="Path to a PDF file on disk or unique indexed document_id."),
+    model: str = typer.Option(DEFAULT_MODEL_NAME, "--model", "-m", help="Ollama LLM model name."),
+) -> None:
+    """Generate a structured, research-oriented summary of a PDF file or indexed document."""
+    if not check_ollama_available():
+        console.print(
+            "[red]Erreur :[/red] Ollama n'est pas accessible. "
+            "Vérifiez qu'il est lancé (commande : ollama serve)."
+        )
+        raise typer.Exit(code=1)
+
+    target_path = Path(target)
+    if target_path.is_file():
+        with console.status("[cyan]Extraction du document PDF...[/cyan]"):
+            extracted = extract_pdf(target_path)
+            text_to_summarize = extracted.full_text
+            display_title = extracted.title or target_path.name
+    else:
+        collection = _get_collection()
+        with console.status(f"[cyan]Récupération du document indexé '{target}'...[/cyan]"):
+            text_to_summarize = get_document_full_text(target, collection)
+
+        if not text_to_summarize:
+            console.print(
+                f"[red]Erreur :[/red] Aucun document trouvé avec cet identifiant ou ce chemin : '{target}'."
+            )
+            raise typer.Exit(code=1)
+
+        display_title = f"Document ID: {target[:12]}..." if len(target) > 12 else f"Document ID: {target}"
+
+    with console.status(f"[cyan]Génération du résumé structuré avec {model}...[/cyan]"):
+        summary = summarize_document(text_to_summarize, model_name=model)
+
+    panel_content = (
+        f"[bold cyan]Problème :[/bold cyan]\n{summary.problem}\n\n"
+        f"[bold magenta]Méthode :[/bold magenta]\n{summary.method}\n\n"
+        f"[bold green]Résultat clé :[/bold green]\n{summary.key_result}\n\n"
+        f"[bold yellow]Limites :[/bold yellow]\n{summary.limitations}"
+    )
+    panel = Panel(
+        panel_content,
+        title=f"[bold]Résumé structuré : {display_title}[/bold]",
+        expand=False,
+        border_style="cyan",
+    )
+    console.print(panel)
+
+
+@app.command(name="ask")
+@handle_cli_errors
+def ask_question(
+    question: str = typer.Argument(..., help="Question to ask based on indexed research documents."),
+    top_k: int = typer.Option(
+        MAX_CONTEXT_CHUNKS,
+        "--top-k",
+        "-k",
+        help="Maximum number of context chunks to retrieve.",
+    ),
+    source_type: str | None = typer.Option(
+        None, "--source-type", "-s", help="Filter by source type ('pdf' or 'web')."
+    ),
+    model: str = typer.Option(DEFAULT_MODEL_NAME, "--model", "-m", help="Ollama LLM model name."),
+) -> None:
+    """Answer a research question using RAG grounded strictly on indexed documents."""
+    if not check_ollama_available():
+        console.print(
+            "[red]Erreur :[/red] Ollama n'est pas accessible. "
+            "Vérifiez qu'il est lancé (commande : ollama serve)."
+        )
+        raise typer.Exit(code=1)
+
+    if source_type is not None and source_type.lower() not in ("pdf", "web"):
+        console.print(f"[red]Erreur :[/red] Type de source invalide '{source_type}'. Valeurs permises : 'pdf', 'web'.")
+        raise typer.Exit(code=1)
+
+    normalized_source_type = source_type.lower() if source_type is not None else None
+    collection = _get_collection()
+
+    with console.status("[cyan]Recherche sémantique des passages pertinents...[/cyan]"):
+        query_vector = embed_query(question)
+        search_results = chroma_search(
+            query_vector,
+            collection=collection,
+            top_k=top_k,
+            source_type=normalized_source_type,
+        )
+
+    with console.status(f"[cyan]Génération de la réponse RAG avec {model}...[/cyan]"):
+        rag_answer = answer_with_rag(
+            question=question,
+            search_results=search_results,
+            model_name=model,
+        )
+
+    console.print("\n[bold cyan]Réponse :[/bold cyan]")
+    console.print(rag_answer.answer)
+
+    if rag_answer.citations:
+        console.print("\n[bold green]Sources citées :[/bold green]")
+        for i, cit in enumerate(rag_answer.citations, start=1):
+            doc_title = cit.title if cit.title else Path(cit.source).name if cit.source.endswith(".pdf") else cit.source
+            console.print(
+                f"  [{i}] [bold]{doc_title}[/bold] (source: {cit.source}, chunk #{cit.chunk_index})"
+            )
+    elif "aucune information trouvée" not in rag_answer.answer.lower():
+        console.print("\n[yellow]⚠ Le modèle n'a cité aucune source spécifique pour cette réponse.[/yellow]")
 
 
 if __name__ == "__main__":

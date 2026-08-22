@@ -405,3 +405,52 @@ def list_documents(collection: Collection) -> list[IndexedDocumentSummary]:
 
     logger.debug("list_documents found %d distinct documents in collection '%s'", len(summaries), collection.name)
     return summaries
+
+
+def get_document_full_text(document_id: str, collection: Collection) -> str:
+    """Retrieve and reconstruct the full text of an indexed document by concatenating its chunks in order.
+
+    Args:
+        document_id: Unique document identifier hash to fetch.
+        collection: Target ChromaDB collection.
+
+    Returns:
+        Reconstructed document text or empty string if document_id is not found.
+
+    Raises:
+        CollectionAccessError: If querying the collection fails.
+    """
+    try:
+        results = collection.get(
+            where={"document_id": document_id},
+            include=["documents", "metadatas"],
+        )
+    except (OSError, ValueError, chromadb.errors.ChromaError) as err:
+        logger.warning("Failed to fetch full text for document '%s': %s", document_id, err)
+        raise CollectionAccessError(
+            collection.name, f"Failed to retrieve document full text: {err}", cause=err
+        ) from err
+
+    docs = results.get("documents", []) or []
+    metas = results.get("metadatas", []) or []
+
+    if not docs:
+        logger.debug("No chunks found for document_id '%s'", document_id)
+        return ""
+
+    indexed_chunks: list[tuple[int, str]] = []
+    for doc, meta in zip(docs, metas):
+        chunk_idx = int(meta.get("chunk_index", 0)) if meta else 0
+        indexed_chunks.append((chunk_idx, str(doc)))
+
+    # Sort strictly by chunk_index to ensure deterministic ordering
+    indexed_chunks.sort(key=lambda item: item[0])
+    full_text = "\n\n".join(chunk_text for _, chunk_text in indexed_chunks)
+
+    logger.debug(
+        "Reconstructed %d chunks for document_id '%s' (%d characters)",
+        len(indexed_chunks),
+        document_id,
+        len(full_text),
+    )
+    return full_text
