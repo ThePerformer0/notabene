@@ -10,11 +10,13 @@ from notabene.processing.chunking import TextChunk
 from notabene.processing.embeddings import EmbeddedChunk
 from notabene.storage.chroma_store import (
     DocumentMetadata,
+    IndexedDocumentSummary,
     SearchResult,
     delete_document,
     document_exists,
     get_chroma_client,
     get_or_create_collection,
+    list_documents,
     search,
     store_embedded_chunks,
 )
@@ -329,3 +331,53 @@ def test_get_chroma_client_wraps_failure(tmp_path: Path, monkeypatch: pytest.Mon
 
     with pytest.raises(CollectionAccessError):
         get_chroma_client(persist_directory=tmp_path / "unreachable_db")
+
+
+def test_list_documents_groups_by_document_id_with_correct_chunk_count(
+    chroma_collection: Collection,
+) -> None:
+    """Verify that list_documents groups records by document_id and accurately counts chunks."""
+    meta1 = DocumentMetadata(
+        document_id="doc-group-1",
+        source_type="pdf",
+        source="paper1.pdf",
+        title="First Paper",
+        author="Alice",
+    )
+    meta2 = DocumentMetadata(
+        document_id="doc-group-2",
+        source_type="web",
+        source="https://blog.com/post2",
+        title="Second Article",
+        author="Bob",
+    )
+
+    chunks1 = _create_sample_embedded_chunks("doc-group-1", count=4)
+    chunks2 = _create_sample_embedded_chunks("doc-group-2", count=2)
+
+    store_embedded_chunks(chunks1, meta1, chroma_collection)
+    store_embedded_chunks(chunks2, meta2, chroma_collection)
+
+    summaries = list_documents(chroma_collection)
+
+    assert len(summaries) == 2
+    by_id = {s.document_id: s for s in summaries}
+
+    assert "doc-group-1" in by_id
+    assert by_id["doc-group-1"].chunk_count == 4
+    assert by_id["doc-group-1"].source_type == "pdf"
+    assert by_id["doc-group-1"].title == "First Paper"
+    assert by_id["doc-group-1"].author == "Alice"
+
+    assert "doc-group-2" in by_id
+    assert by_id["doc-group-2"].chunk_count == 2
+    assert by_id["doc-group-2"].source_type == "web"
+    assert by_id["doc-group-2"].title == "Second Article"
+    assert by_id["doc-group-2"].author == "Bob"
+
+
+def test_list_documents_empty_collection_returns_empty_list(
+    chroma_collection: Collection,
+) -> None:
+    """Verify that list_documents on an empty collection returns an empty list."""
+    assert list_documents(chroma_collection) == []

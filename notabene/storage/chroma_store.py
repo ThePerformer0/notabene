@@ -68,6 +68,27 @@ class SearchResult:
     distance: float
 
 
+@dataclass(frozen=True)
+class IndexedDocumentSummary:
+    """Summary of an indexed document in the vector store.
+
+    Attributes:
+        document_id: Unique document identifier hash.
+        source_type: Document origin type ('pdf' or 'web').
+        source: File path or URL of the origin document.
+        title: Document title or None.
+        author: Document author or None.
+        chunk_count: Total number of indexed chunks belonging to this document.
+    """
+
+    document_id: str
+    source_type: str
+    source: str
+    title: str | None
+    author: str | None
+    chunk_count: int
+
+
 def get_chroma_client(persist_directory: str | Path = DEFAULT_PERSIST_DIR) -> ClientAPI:
     """Create or retrieve a persistent local ChromaDB client.
 
@@ -315,3 +336,72 @@ def delete_document(document_id: str, collection: Collection) -> int:
     except (OSError, ValueError, chromadb.errors.ChromaError) as err:
         logger.warning("Failed to delete document '%s': %s", document_id, err)
         raise CollectionAccessError(collection.name, f"Failed to delete document: {err}", cause=err) from err
+
+
+def list_documents(collection: Collection) -> list[IndexedDocumentSummary]:
+    """List all distinct indexed documents with their chunk count and metadata.
+
+    Fetches all metadata entries in a single request and aggregates them by document_id in Python.
+
+    Args:
+        collection: Target ChromaDB collection.
+
+    Returns:
+        List of IndexedDocumentSummary instances.
+
+    Raises:
+        CollectionAccessError: If accessing the collection fails.
+    """
+    total_chunks = collection.count()
+    if total_chunks == 0:
+        logger.debug("list_documents called on empty collection '%s'", collection.name)
+        return []
+
+    try:
+        data = collection.get(include=["metadatas"])
+    except (OSError, ValueError, chromadb.errors.ChromaError) as err:
+        logger.warning("Failed to retrieve document metadata from collection '%s': %s", collection.name, err)
+        raise CollectionAccessError(
+            collection.name, f"Failed to list documents: {err}", cause=err
+        ) from err
+
+    metadatas = data.get("metadatas", []) or []
+    grouped: dict[str, dict[str, Any]] = {}
+
+    for meta in metadatas:
+        if not meta:
+            continue
+        doc_id = str(meta.get("document_id", ""))
+        if not doc_id:
+            continue
+
+        if doc_id not in grouped:
+            raw_title = meta.get("title")
+            raw_author = meta.get("author")
+            title = str(raw_title).strip() if raw_title and str(raw_title).strip() else None
+            author = str(raw_author).strip() if raw_author and str(raw_author).strip() else None
+
+            grouped[doc_id] = {
+                "document_id": doc_id,
+                "source_type": str(meta.get("source_type", "")),
+                "source": str(meta.get("source", "")),
+                "title": title,
+                "author": author,
+                "chunk_count": 0,
+            }
+        grouped[doc_id]["chunk_count"] += 1
+
+    summaries = [
+        IndexedDocumentSummary(
+            document_id=info["document_id"],
+            source_type=info["source_type"],
+            source=info["source"],
+            title=info["title"],
+            author=info["author"],
+            chunk_count=info["chunk_count"],
+        )
+        for info in grouped.values()
+    ]
+
+    logger.debug("list_documents found %d distinct documents in collection '%s'", len(summaries), collection.name)
+    return summaries

@@ -1,0 +1,335 @@
+"""Unit tests for the notabene.cli Typer command-line interface."""
+
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from typer.testing import CliRunner
+
+from notabene.cli import app
+from notabene.ingestion.exceptions import (
+    InvalidURLError,
+    PDFEncryptedError,
+)
+from notabene.ingestion.pdf import ExtractedPDF, PDFPage
+from notabene.ingestion.web import ExtractedWebPage
+from notabene.processing.chunking import TextChunk
+from notabene.processing.embeddings import EmbeddedChunk
+from notabene.storage.chroma_store import (
+    IndexedDocumentSummary,
+    SearchResult,
+)
+
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def mock_chroma_collection(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Mock the persistent ChromaDB collection to avoid disk/network I/O in CLI unit tests."""
+    mock_coll = MagicMock()
+    mock_coll.name = "mock_collection"
+    monkeypatch.setattr("notabene.cli._get_collection", lambda: mock_coll)
+    return mock_coll
+
+
+def test_add_pdf_missing_file_shows_error_and_exits_nonzero(tmp_path: Path) -> None:
+    """Verify that attempting to ingest a nonexistent PDF file exits with code 1 and error message."""
+    missing_file = tmp_path / "nonexistent.pdf"
+    result = runner.invoke(app, ["add", "pdf", str(missing_file)])
+
+    assert result.exit_code != 0
+    assert "n'existe pas" in result.output
+
+
+def test_add_pdf_already_indexed_skips_processing_without_force(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that an already-indexed PDF skips chunking and embedding if --force is omitted."""
+    pdf_file = tmp_path / "sample.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 dummy content")
+
+    mock_hash = MagicMock(return_value="abc123hashvalue")
+    mock_exists = MagicMock(return_value=True)
+    mock_extract = MagicMock()
+    mock_chunk = MagicMock()
+    mock_embed = MagicMock()
+
+    monkeypatch.setattr("notabene.cli.compute_file_hash", mock_hash)
+    monkeypatch.setattr("notabene.cli.document_exists", mock_exists)
+    monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
+    monkeypatch.setattr("notabene.cli.chunk_text", mock_chunk)
+    monkeypatch.setattr("notabene.cli.embed_chunks", mock_embed)
+
+    result = runner.invoke(app, ["add", "pdf", str(pdf_file)])
+
+    assert result.exit_code == 0
+    assert "Document déjà indexé" in result.output
+    mock_hash.assert_called_once()
+    mock_exists.assert_called_once()
+    mock_extract.assert_not_called()
+    mock_chunk.assert_not_called()
+    mock_embed.assert_not_called()
+
+
+def test_add_pdf_already_indexed_does_not_call_extract_pdf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that a fast hash-only check avoids calling extract_pdf entirely when already indexed."""
+    pdf_file = tmp_path / "sample.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 dummy content")
+
+    mock_hash = MagicMock(return_value="quickhash123")
+    mock_exists = MagicMock(return_value=True)
+    mock_extract = MagicMock()
+
+    monkeypatch.setattr("notabene.cli.compute_file_hash", mock_hash)
+    monkeypatch.setattr("notabene.cli.document_exists", mock_exists)
+    monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
+
+    result = runner.invoke(app, ["add", "pdf", str(pdf_file)])
+
+    assert result.exit_code == 0
+    assert "Document déjà indexé" in result.output
+    mock_hash.assert_called_once()
+    mock_exists.assert_called_once_with("quickhash123", mock_exists.call_args[0][1])
+    mock_extract.assert_not_called()
+
+
+def test_add_pdf_force_flag_reindexes_even_if_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that supplying --force executes the full pipeline even when document_exists is True."""
+    pdf_file = tmp_path / "sample.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 dummy content")
+
+    fake_extracted = ExtractedPDF(
+        source_path=pdf_file,
+        title="Sample Paper",
+        author="Author A",
+        page_count=1,
+        pages=[PDFPage(number=1, text="Sample text", char_count=11)],
+        full_text="Sample text",
+        file_hash="abc123hashvalue",
+        extracted_at=datetime.now(timezone.utc),
+    )
+    fake_chunk = TextChunk(index=0, text="Sample text", start_offset=0, end_offset=11, char_count=11)
+    fake_embedded = EmbeddedChunk(
+        chunk=fake_chunk, embedding=[0.1] * 8, model_name="test-model", embedding_dim=8
+    )
+
+    mock_hash = MagicMock()
+    mock_extract = MagicMock(return_value=fake_extracted)
+    mock_exists = MagicMock()
+    mock_chunk = MagicMock(return_value=[fake_chunk])
+    mock_embed = MagicMock(return_value=[fake_embedded])
+    mock_store = MagicMock(return_value=1)
+
+    monkeypatch.setattr("notabene.cli.compute_file_hash", mock_hash)
+    monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
+    monkeypatch.setattr("notabene.cli.document_exists", mock_exists)
+    monkeypatch.setattr("notabene.cli.chunk_text", mock_chunk)
+    monkeypatch.setattr("notabene.cli.embed_chunks", mock_embed)
+    monkeypatch.setattr("notabene.cli.store_embedded_chunks", mock_store)
+
+    result = runner.invoke(app, ["add", "pdf", str(pdf_file), "--force"])
+
+    assert result.exit_code == 0
+    assert "indexé avec succès" in result.output
+    mock_hash.assert_not_called()
+    mock_exists.assert_not_called()
+    mock_extract.assert_called_once()
+    mock_chunk.assert_called_once()
+    mock_embed.assert_called_once()
+    mock_store.assert_called_once()
+
+
+def test_add_pdf_success_full_pipeline_invoked_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify standard happy-path ingestion of a new PDF document."""
+    pdf_file = tmp_path / "paper.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 dummy content")
+
+    fake_extracted = ExtractedPDF(
+        source_path=pdf_file,
+        title="Attention Is All You Need",
+        author="Vaswani et al.",
+        page_count=2,
+        pages=[],
+        full_text="Transformers are fast and effective.",
+        file_hash="hash987654321",
+        extracted_at=datetime.now(timezone.utc),
+    )
+    fake_chunk = TextChunk(index=0, text="Transformers are fast and effective.", start_offset=0, end_offset=36, char_count=36)
+    fake_embedded = EmbeddedChunk(chunk=fake_chunk, embedding=[0.2] * 4, model_name="test", embedding_dim=4)
+
+    monkeypatch.setattr("notabene.cli.compute_file_hash", lambda p: "hash987654321")
+    monkeypatch.setattr("notabene.cli.document_exists", lambda d, c: False)
+    monkeypatch.setattr("notabene.cli.extract_pdf", lambda p: fake_extracted)
+    monkeypatch.setattr("notabene.cli.chunk_text", lambda t: [fake_chunk])
+    monkeypatch.setattr("notabene.cli.embed_chunks", lambda c: [fake_embedded])
+    monkeypatch.setattr("notabene.cli.store_embedded_chunks", lambda e, m, c: 1)
+
+    result = runner.invoke(app, ["add", "pdf", str(pdf_file)])
+
+    assert result.exit_code == 0
+    assert "Attention Is All You Need" in result.output
+    assert "1 chunks" in result.output
+
+
+def test_add_pdf_encrypted_shows_clear_message_and_exits_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that password-protected PDF raises PDFEncryptedError handled with code 1."""
+    pdf_file = tmp_path / "protected.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 encrypted")
+
+    def mock_encrypted_extract(p: Path) -> None:
+        raise PDFEncryptedError(str(p))
+
+    monkeypatch.setattr("notabene.cli.compute_file_hash", lambda p: "somehash")
+    monkeypatch.setattr("notabene.cli.document_exists", lambda d, c: False)
+    monkeypatch.setattr("notabene.cli.extract_pdf", mock_encrypted_extract)
+
+    result = runner.invoke(app, ["add", "pdf", str(pdf_file)])
+
+    assert result.exit_code != 0
+    assert "Erreur :" in result.output
+    assert "password" in result.output.lower() or "chiffré" in result.output.lower() or "encrypted" in result.output.lower()
+
+
+def test_add_web_invalid_url_shows_clear_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that invalid URL raises InvalidURLError caught gracefully with code 1."""
+
+    def mock_invalid_web(url: str) -> None:
+        raise InvalidURLError(url, "Invalid scheme")
+
+    monkeypatch.setattr("notabene.cli.extract_web_page", mock_invalid_web)
+
+    result = runner.invoke(app, ["add", "web", "ftp://invalid-url.com"])
+
+    assert result.exit_code != 0
+    assert "Erreur :" in result.output
+
+
+def test_search_displays_results_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that search displays a formatted table with scores and document titles."""
+    fake_results = [
+        SearchResult(
+            document_id="doc-123456789012",
+            source="paper.pdf",
+            source_type="pdf",
+            title="Dense Retrieval Overview",
+            author="Researcher",
+            chunk_index=2,
+            text="Passage retrieval maps queries to continuous vectors.",
+            score=0.8876,
+            distance=0.1124,
+        )
+    ]
+
+    monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: fake_results)
+
+    result = runner.invoke(app, ["search", "How does dense retrieval work?"])
+
+    assert result.exit_code == 0
+    assert "Dense Retrieval Overview" in result.output
+    assert "0.89" in result.output
+    assert "PDF" in result.output
+
+
+def test_search_no_results_shows_clear_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that an empty search result set displays an informative message."""
+    monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: [])
+
+    result = runner.invoke(app, ["search", "Unmatched query topic"])
+
+    assert result.exit_code == 0
+    assert "Aucun résultat trouvé" in result.output
+
+
+def test_search_truncates_long_text_without_cutting_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that excerpt truncation cleanly cuts at word boundaries rather than slicing mid-word."""
+    long_text = (
+        "Supercalifragilisticexpialidocious sentence demonstrating academic text segmentation "
+        "and proper clean truncation behavior without cutting words in the middle of characters."
+    )
+    fake_results = [
+        SearchResult(
+            document_id="doc-trunc",
+            source="https://blog.org/article",
+            source_type="web",
+            title="Truncation Test",
+            author=None,
+            chunk_index=0,
+            text=long_text,
+            score=0.92,
+            distance=0.08,
+        )
+    ]
+
+    monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: fake_results)
+
+    result = runner.invoke(app, ["search", "testing truncation"])
+
+    assert result.exit_code == 0
+    assert "..." in result.output
+    assert not result.output.endswith("charact...")
+
+
+def test_remove_document_shows_deleted_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that successful document deletion prints the number of removed chunks."""
+    monkeypatch.setattr("notabene.cli.delete_document", lambda doc_id, coll: 5)
+
+    result = runner.invoke(app, ["remove", "doc-to-delete-123"])
+
+    assert result.exit_code == 0
+    assert "5 chunk(s) supprimé(s)" in result.output
+
+
+def test_remove_document_not_found_shows_informative_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that deleting a nonexistent document ID prints an informative notice."""
+    monkeypatch.setattr("notabene.cli.delete_document", lambda doc_id, coll: 0)
+
+    result = runner.invoke(app, ["remove", "doc-nonexistent"])
+
+    assert result.exit_code == 0
+    assert "Aucun document trouvé" in result.output
+
+
+def test_list_documents_displays_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that list_documents displays an aggregated table of all indexed documents."""
+    summaries = [
+        IndexedDocumentSummary(
+            document_id="doc1234567890123456",
+            source_type="pdf",
+            source="/data/retrieval.pdf",
+            title="Neural Information Retrieval",
+            author="Dr. Smith",
+            chunk_count=8,
+        )
+    ]
+
+    monkeypatch.setattr("notabene.cli.list_documents", lambda coll: summaries)
+
+    result = runner.invoke(app, ["list"])
+
+    assert result.exit_code == 0
+    assert "Neural Information" in result.output
+    assert "PDF" in result.output
+    assert "8" in result.output
+    assert "doc123456789..." in result.output
+
+
+def test_list_documents_empty_shows_clear_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that list command on empty database displays a friendly notice."""
+    monkeypatch.setattr("notabene.cli.list_documents", lambda coll: [])
+
+    result = runner.invoke(app, ["list"])
+
+    assert result.exit_code == 0
+    assert "Aucun document indexé" in result.output
