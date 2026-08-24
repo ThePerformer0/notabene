@@ -12,13 +12,15 @@ from rich.table import Table
 import typer
 
 from notabene.generation import (
-    DEFAULT_MODEL_NAME,
     MAX_CONTEXT_CHUNKS,
+    APIAuthenticationError,
+    APIRateLimitError,
+    APIRequestError,
     GenerationError,
     ModelNotFoundError,
     OllamaUnavailableError,
     answer_with_rag,
-    check_ollama_available,
+    create_backend,
     summarize_document,
 )
 from notabene.ingestion import (
@@ -124,6 +126,9 @@ def handle_cli_errors(func: Callable[P, R]) -> Callable[P, R]:
             GenerationError,
             ModelNotFoundError,
             OllamaUnavailableError,
+            APIAuthenticationError,
+            APIRequestError,
+            APIRateLimitError,
         ) as err:
             console.print(f"[red]Erreur :[/red] {err}")
             raise typer.Exit(code=1) from err
@@ -349,14 +354,23 @@ def list_indexed_documents() -> None:
 @handle_cli_errors
 def summarize_doc(
     target: str = typer.Argument(..., help="Path to a PDF file on disk or unique indexed document_id."),
-    model: str = typer.Option(DEFAULT_MODEL_NAME, "--model", "-m", help="Ollama LLM model name."),
+    backend: str = typer.Option("ollama", "--backend", "-b", help="Generation backend ('ollama' or 'api')."),
+    model: str | None = typer.Option(None, "--model", "-m", help="LLM model name (default depends on backend)."),
+    api_key: str | None = typer.Option(None, "--api-key", "-k", help="API key for API backend (or set NOTABENE_API_KEY)."),
 ) -> None:
     """Generate a structured, research-oriented summary of a PDF file or indexed document."""
-    if not check_ollama_available():
-        console.print(
-            "[red]Erreur :[/red] Ollama n'est pas accessible. "
-            "Vérifiez qu'il est lancé (commande : ollama serve)."
-        )
+    gen_backend = create_backend(kind=backend, model=model, api_key=api_key)
+
+    if not gen_backend.is_available():
+        if backend.lower() == "ollama":
+            console.print(
+                "[red]Erreur :[/red] Ollama n'est pas accessible. "
+                "Vérifiez qu'il est lancé (commande : ollama serve)."
+            )
+        else:
+            console.print(
+                "[red]Erreur :[/red] Le service API externe n'est pas accessible ou la clé est invalide."
+            )
         raise typer.Exit(code=1)
 
     target_path = Path(target)
@@ -378,8 +392,8 @@ def summarize_doc(
 
         display_title = f"Document ID: {target[:12]}..." if len(target) > 12 else f"Document ID: {target}"
 
-    with console.status(f"[cyan]Génération du résumé structuré avec {model}...[/cyan]"):
-        summary = summarize_document(text_to_summarize, model_name=model)
+    with console.status(f"[cyan]Génération du résumé structuré avec {gen_backend.model_name}...[/cyan]"):
+        summary = summarize_document(text_to_summarize, backend=gen_backend)
 
     panel_content = (
         f"[bold cyan]Problème :[/bold cyan]\n{summary.problem}\n\n"
@@ -409,18 +423,27 @@ def ask_question(
     source_type: str | None = typer.Option(
         None, "--source-type", "-s", help="Filter by source type ('pdf' or 'web')."
     ),
-    model: str = typer.Option(DEFAULT_MODEL_NAME, "--model", "-m", help="Ollama LLM model name."),
+    backend: str = typer.Option("ollama", "--backend", "-b", help="Generation backend ('ollama' or 'api')."),
+    model: str | None = typer.Option(None, "--model", "-m", help="LLM model name (default depends on backend)."),
+    api_key: str | None = typer.Option(None, "--api-key", help="API key for API backend (or set NOTABENE_API_KEY)."),
 ) -> None:
     """Answer a research question using RAG grounded strictly on indexed documents."""
-    if not check_ollama_available():
-        console.print(
-            "[red]Erreur :[/red] Ollama n'est pas accessible. "
-            "Vérifiez qu'il est lancé (commande : ollama serve)."
-        )
-        raise typer.Exit(code=1)
-
     if source_type is not None and source_type.lower() not in ("pdf", "web"):
         console.print(f"[red]Erreur :[/red] Type de source invalide '{source_type}'. Valeurs permises : 'pdf', 'web'.")
+        raise typer.Exit(code=1)
+
+    gen_backend = create_backend(kind=backend, model=model, api_key=api_key)
+
+    if not gen_backend.is_available():
+        if backend.lower() == "ollama":
+            console.print(
+                "[red]Erreur :[/red] Ollama n'est pas accessible. "
+                "Vérifiez qu'il est lancé (commande : ollama serve)."
+            )
+        else:
+            console.print(
+                "[red]Erreur :[/red] Le service API externe n'est pas accessible ou la clé est invalide."
+            )
         raise typer.Exit(code=1)
 
     normalized_source_type = source_type.lower() if source_type is not None else None
@@ -435,11 +458,11 @@ def ask_question(
             source_type=normalized_source_type,
         )
 
-    with console.status(f"[cyan]Génération de la réponse RAG avec {model}...[/cyan]"):
+    with console.status(f"[cyan]Génération de la réponse RAG avec {gen_backend.model_name}...[/cyan]"):
         rag_answer = answer_with_rag(
             question=question,
             search_results=search_results,
-            model_name=model,
+            backend=gen_backend,
         )
 
     console.print("\n[bold cyan]Réponse :[/bold cyan]")

@@ -8,8 +8,12 @@ import pytest
 from typer.testing import CliRunner
 
 from notabene.cli import app
-from notabene.generation.ollama_client import (
+from notabene.generation import (
+    APIAuthenticationError,
+    APIRateLimitError,
+    APIRequestError,
     Citation,
+    OllamaBackend,
     RAGAnswer,
     StructuredSummary,
 )
@@ -18,7 +22,6 @@ from notabene.ingestion.exceptions import (
     PDFEncryptedError,
 )
 from notabene.ingestion.pdf import ExtractedPDF, PDFPage
-from notabene.ingestion.web import ExtractedWebPage
 from notabene.processing.chunking import TextChunk
 from notabene.processing.embeddings import EmbeddedChunk
 from notabene.storage.chroma_store import (
@@ -365,12 +368,16 @@ def test_summarize_pdf_path_calls_extract_then_summarize(
         raw_response="Raw",
     )
 
-    mock_ollama_check = MagicMock(return_value=True)
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
+    mock_backend.model_name = "llama3.1:8b"
+
+    mock_create_backend = MagicMock(return_value=mock_backend)
     mock_extract = MagicMock(return_value=fake_extracted)
     mock_get_text = MagicMock()
     mock_summarize = MagicMock(return_value=fake_summary)
 
-    monkeypatch.setattr("notabene.cli.check_ollama_available", mock_ollama_check)
+    monkeypatch.setattr("notabene.cli.create_backend", mock_create_backend)
     monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
     monkeypatch.setattr("notabene.cli.get_document_full_text", mock_get_text)
     monkeypatch.setattr("notabene.cli.summarize_document", mock_summarize)
@@ -378,9 +385,10 @@ def test_summarize_pdf_path_calls_extract_then_summarize(
     result = runner.invoke(app, ["summarize", str(pdf_file)])
 
     assert result.exit_code == 0
+    mock_create_backend.assert_called_once_with(kind="ollama", model=None, api_key=None)
     mock_extract.assert_called_once_with(pdf_file)
     mock_get_text.assert_not_called()
-    mock_summarize.assert_called_once_with("Transformers text content.", model_name="llama3.1:8b")
+    mock_summarize.assert_called_once_with("Transformers text content.", backend=mock_backend)
 
 
 def test_summarize_document_id_calls_get_full_text_then_summarize(
@@ -395,12 +403,16 @@ def test_summarize_document_id_calls_get_full_text_then_summarize(
         raw_response="Raw",
     )
 
-    mock_ollama_check = MagicMock(return_value=True)
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
+    mock_backend.model_name = "llama3.1:8b"
+
+    mock_create_backend = MagicMock(return_value=mock_backend)
     mock_extract = MagicMock()
     mock_get_text = MagicMock(return_value="Full document reconstructed text content.")
     mock_summarize = MagicMock(return_value=fake_summary)
 
-    monkeypatch.setattr("notabene.cli.check_ollama_available", mock_ollama_check)
+    monkeypatch.setattr("notabene.cli.create_backend", mock_create_backend)
     monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
     monkeypatch.setattr("notabene.cli.get_document_full_text", mock_get_text)
     monkeypatch.setattr("notabene.cli.summarize_document", mock_summarize)
@@ -411,17 +423,18 @@ def test_summarize_document_id_calls_get_full_text_then_summarize(
     mock_extract.assert_not_called()
     mock_get_text.assert_called_once()
     mock_summarize.assert_called_once_with(
-        "Full document reconstructed text content.", model_name="llama3.1:8b"
+        "Full document reconstructed text content.", backend=mock_backend
     )
 
 
 def test_summarize_unknown_document_id_shows_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify that an unknown document_id prints an error message, exits with code 1, and skips LLM."""
-    mock_ollama_check = MagicMock(return_value=True)
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
     mock_get_text = MagicMock(return_value="")
     mock_summarize = MagicMock()
 
-    monkeypatch.setattr("notabene.cli.check_ollama_available", mock_ollama_check)
+    monkeypatch.setattr("notabene.cli.create_backend", lambda **kwargs: mock_backend)
     monkeypatch.setattr("notabene.cli.get_document_full_text", mock_get_text)
     monkeypatch.setattr("notabene.cli.summarize_document", mock_summarize)
 
@@ -457,9 +470,13 @@ def test_summarize_displays_all_four_sections(
         raw_response="Raw",
     )
 
-    monkeypatch.setattr("notabene.cli.check_ollama_available", lambda: True)
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
+    mock_backend.model_name = "test-model"
+
+    monkeypatch.setattr("notabene.cli.create_backend", lambda **kwargs: mock_backend)
     monkeypatch.setattr("notabene.cli.extract_pdf", lambda p: fake_extracted)
-    monkeypatch.setattr("notabene.cli.summarize_document", lambda t, model_name: fake_summary)
+    monkeypatch.setattr("notabene.cli.summarize_document", lambda t, backend: fake_summary)
 
     result = runner.invoke(app, ["summarize", str(pdf_file)])
 
@@ -481,11 +498,12 @@ def test_summarize_ollama_unavailable_shows_clear_message_without_calling_llm(
     pdf_file = tmp_path / "heavy_paper.pdf"
     pdf_file.write_bytes(b"%PDF-1.4 dummy")
 
-    mock_ollama_check = MagicMock(return_value=False)
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = False
     mock_extract = MagicMock()
     mock_summarize = MagicMock()
 
-    monkeypatch.setattr("notabene.cli.check_ollama_available", mock_ollama_check)
+    monkeypatch.setattr("notabene.cli.create_backend", lambda **kwargs: mock_backend)
     monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
     monkeypatch.setattr("notabene.cli.summarize_document", mock_summarize)
 
@@ -495,6 +513,52 @@ def test_summarize_ollama_unavailable_shows_clear_message_without_calling_llm(
     assert "Ollama n'est pas accessible" in result.output
     mock_extract.assert_not_called()
     mock_summarize.assert_not_called()
+
+
+def test_summarize_with_api_backend_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify summarize works with --backend api and --api-key flags."""
+    pdf_file = tmp_path / "paper.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 dummy")
+
+    fake_extracted = ExtractedPDF(
+        source_path=pdf_file,
+        title="API Test Paper",
+        author="Bob",
+        page_count=1,
+        pages=[],
+        full_text="API text content",
+        file_hash="hash-api",
+        extracted_at=datetime.now(timezone.utc),
+    )
+    fake_summary = StructuredSummary(
+        problem="P",
+        method="M",
+        key_result="R",
+        limitations="L",
+        raw_response="Raw",
+    )
+
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
+    mock_backend.model_name = "gpt-4o"
+
+    mock_create_backend = MagicMock(return_value=mock_backend)
+    mock_summarize = MagicMock(return_value=fake_summary)
+
+    monkeypatch.setattr("notabene.cli.create_backend", mock_create_backend)
+    monkeypatch.setattr("notabene.cli.extract_pdf", lambda p: fake_extracted)
+    monkeypatch.setattr("notabene.cli.summarize_document", mock_summarize)
+
+    result = runner.invoke(
+        app,
+        ["summarize", str(pdf_file), "--backend", "api", "--api-key", "sk-test", "--model", "gpt-4o"],
+    )
+
+    assert result.exit_code == 0
+    mock_create_backend.assert_called_once_with(kind="api", model="gpt-4o", api_key="sk-test")
+    mock_summarize.assert_called_once_with("API text content", backend=mock_backend)
 
 
 def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -510,10 +574,14 @@ def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch) -> N
         model_name="llama3.1:8b",
     )
 
-    monkeypatch.setattr("notabene.cli.check_ollama_available", lambda: True)
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
+    mock_backend.model_name = "llama3.1:8b"
+
+    monkeypatch.setattr("notabene.cli.create_backend", lambda **kwargs: mock_backend)
     monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
     monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: [])
-    monkeypatch.setattr("notabene.cli.answer_with_rag", lambda question, search_results, model_name: fake_rag_answer)
+    monkeypatch.setattr("notabene.cli.answer_with_rag", lambda question, search_results, backend: fake_rag_answer)
 
     result = runner.invoke(app, ["ask", "Quelle est la différence entre Transformer et BERT ?"])
 
@@ -535,10 +603,14 @@ def test_ask_no_citations_shows_warning(monkeypatch: pytest.MonkeyPatch) -> None
         model_name="llama3.1:8b",
     )
 
-    monkeypatch.setattr("notabene.cli.check_ollama_available", lambda: True)
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
+    mock_backend.model_name = "llama3.1:8b"
+
+    monkeypatch.setattr("notabene.cli.create_backend", lambda **kwargs: mock_backend)
     monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
     monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: [])
-    monkeypatch.setattr("notabene.cli.answer_with_rag", lambda question, search_results, model_name: fake_rag_answer)
+    monkeypatch.setattr("notabene.cli.answer_with_rag", lambda question, search_results, backend: fake_rag_answer)
 
     result = runner.invoke(app, ["ask", "Question générale ?"])
 
@@ -551,11 +623,12 @@ def test_ask_ollama_unavailable_shows_clear_message_without_calling_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify that ask checks Ollama availability before running semantic search."""
-    mock_ollama_check = MagicMock(return_value=False)
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = False
     mock_embed = MagicMock()
     mock_search = MagicMock()
 
-    monkeypatch.setattr("notabene.cli.check_ollama_available", mock_ollama_check)
+    monkeypatch.setattr("notabene.cli.create_backend", lambda **kwargs: mock_backend)
     monkeypatch.setattr("notabene.cli.embed_query", mock_embed)
     monkeypatch.setattr("notabene.cli.chroma_search", mock_search)
 
@@ -565,3 +638,93 @@ def test_ask_ollama_unavailable_shows_clear_message_without_calling_search(
     assert "Ollama n'est pas accessible" in result.output
     mock_embed.assert_not_called()
     mock_search.assert_not_called()
+
+
+def test_cli_handles_api_authentication_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that APIAuthenticationError raised from backend is cleanly printed with code 1."""
+    def mock_failing_backend(**kwargs: object) -> object:
+        raise APIAuthenticationError("Clé API invalide")
+
+    monkeypatch.setattr("notabene.cli.create_backend", mock_failing_backend)
+
+    result = runner.invoke(app, ["ask", "Question ?", "--backend", "api"])
+
+    assert result.exit_code != 0
+    assert "Erreur :" in result.output
+    assert "Clé API invalide" in result.output
+
+
+def test_cli_handles_api_rate_limit_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that APIRateLimitError is cleanly handled with code 1."""
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
+
+    def mock_rate_limit(*args: object, **kwargs: object) -> object:
+        raise APIRateLimitError("Limite atteinte (429)")
+
+    monkeypatch.setattr("notabene.cli.create_backend", lambda **kwargs: mock_backend)
+    monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: [])
+    monkeypatch.setattr("notabene.cli.answer_with_rag", mock_rate_limit)
+
+    result = runner.invoke(app, ["ask", "Question ?", "--backend", "api"])
+
+    assert result.exit_code != 0
+    assert "Erreur :" in result.output
+    assert "Limite atteinte (429)" in result.output
+
+
+def test_cli_handles_api_request_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that APIRequestError is cleanly handled with code 1."""
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
+
+    def mock_request_error(*args: object, **kwargs: object) -> object:
+        raise APIRequestError("Timeout de l'API externe")
+
+    monkeypatch.setattr("notabene.cli.create_backend", lambda **kwargs: mock_backend)
+    monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: [])
+    monkeypatch.setattr("notabene.cli.answer_with_rag", mock_request_error)
+
+    result = runner.invoke(app, ["ask", "Question ?", "--backend", "api"])
+
+    assert result.exit_code != 0
+    assert "Erreur :" in result.output
+    assert "Timeout de l'API externe" in result.output
+
+
+def test_ask_top_k_and_api_key_options_are_independent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify that --top-k and --api-key do not conflict and both apply correctly."""
+    fake_rag_answer = RAGAnswer(
+        answer="Réponse test.",
+        citations=[],
+        context_chunks_used=3,
+        model_name="gpt-4o-mini",
+    )
+
+    captured_kwargs: dict[str, object] = {}
+
+    def mock_create_backend(**kwargs: object) -> object:
+        captured_kwargs.update(kwargs)
+        fake_backend = MagicMock()
+        fake_backend.model_name = "gpt-4o-mini"
+        fake_backend.is_available.return_value = True
+        return fake_backend
+
+    monkeypatch.setattr("notabene.cli.create_backend", mock_create_backend)
+    monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: [])
+    monkeypatch.setattr(
+        "notabene.cli.answer_with_rag",
+        lambda question, search_results, backend: fake_rag_answer,
+    )
+
+    result = runner.invoke(
+        app,
+        ["ask", "Une question ?", "--top-k", "3", "--backend", "api", "--api-key", "sk-test-key-123"],
+    )
+
+    assert result.exit_code == 0
+    assert captured_kwargs.get("api_key") == "sk-test-key-123"
+

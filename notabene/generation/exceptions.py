@@ -1,10 +1,16 @@
-"""Exception hierarchy for the generation (Ollama LLM & RAG) package."""
+"""Domain exception hierarchy for text generation and LLM backends in NotaBene."""
 
 
 class GenerationError(Exception):
-    """Base exception for all generation and Ollama LLM errors."""
+    """Base exception for all generation and LLM errors."""
 
     def __init__(self, message: str, cause: Exception | None = None) -> None:
+        """Initialize GenerationError.
+
+        Args:
+            message: Human-readable error message.
+            cause: Optional underlying root exception.
+        """
         super().__init__(message)
         self.message = message
         self.cause = cause
@@ -19,13 +25,23 @@ class OllamaUnavailableError(GenerationError):
         message: str | None = None,
         cause: Exception | None = None,
     ) -> None:
-        formatted_message = message or f"Le serveur Ollama à '{host}' est inaccessible. Vérifiez qu'Ollama est bien lancé."
+        """Initialize OllamaUnavailableError.
+
+        Args:
+            host: Host URL of the unreachable Ollama server.
+            message: Optional custom message.
+            cause: Optional root cause exception.
+        """
+        formatted_message = (
+            message
+            or f"Le serveur Ollama à '{host}' est inaccessible. Vérifiez qu'Ollama est bien lancé."
+        )
         super().__init__(formatted_message, cause=cause)
         self.host = host
 
 
 class ModelNotFoundError(GenerationError):
-    """Raised when the requested model is not pulled/available in local Ollama."""
+    """Raised when the requested model is not found in Ollama or on the API service."""
 
     def __init__(
         self,
@@ -33,9 +49,77 @@ class ModelNotFoundError(GenerationError):
         message: str | None = None,
         cause: Exception | None = None,
     ) -> None:
+        """Initialize ModelNotFoundError.
+
+        Args:
+            model_name: Identifier of the missing model.
+            message: Optional custom message.
+            cause: Optional root cause exception.
+        """
         formatted_message = (
             message
-            or f"Le modèle '{model_name}' n'est pas installé dans Ollama. Installez-le avec : ollama pull {model_name}"
+            or f"Le modèle '{model_name}' est introuvable. "
+            f"Vérifiez l'orthographe ou installez-le avec : ollama pull {model_name}"
         )
         super().__init__(formatted_message, cause=cause)
         self.model_name = model_name
+
+
+class APIAuthenticationError(GenerationError):
+    """Raised when API key is missing, invalid, or unauthorized."""
+
+    def __init__(
+        self,
+        message: str | None = None,
+        cause: Exception | None = None,
+    ) -> None:
+        """Initialize APIAuthenticationError without exposing sensitive keys.
+
+        Args:
+            message: Optional safe error message (must never contain API keys).
+            cause: Optional root cause exception.
+        """
+        formatted_message = (
+            message
+            or "Échec d'authentification API : clé API absente ou invalide. Vérifiez votre clé API."
+        )
+        super().__init__(formatted_message, cause=cause)
+
+
+class APIRequestError(GenerationError):
+    """Raised when an external API request fails due to network, timeout, or server (5xx) error."""
+
+    def __init__(
+        self,
+        message: str | None = None,
+        cause: Exception | None = None,
+    ) -> None:
+        """Initialize APIRequestError.
+
+        Args:
+            message: Optional error message.
+            cause: Optional root cause exception.
+        """
+        formatted_message = message or "Échec de la requête vers l'API externe."
+        super().__init__(formatted_message, cause=cause)
+
+
+class APIRateLimitError(GenerationError):
+    """Raised when API rate limits or quota are exceeded (HTTP 429)."""
+
+    def __init__(
+        self,
+        message: str | None = None,
+        cause: Exception | None = None,
+    ) -> None:
+        """Initialize APIRateLimitError.
+
+        Args:
+            message: Optional error message.
+            cause: Optional root cause exception.
+        """
+        formatted_message = (
+            message
+            or "Limite de requêtes atteinte (429), réessayez dans quelques instants ou vérifiez votre quota."
+        )
+        super().__init__(formatted_message, cause=cause)

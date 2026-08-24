@@ -1,24 +1,14 @@
-"""Local LLM interaction module using Ollama for document summarization and RAG Q&A."""
+"""Backend-agnostic service for structured document summarization and RAG Q&A."""
 
 from dataclasses import dataclass
 import logging
 import re
-from typing import Any
 
-import httpx
-import ollama
-
-from notabene.generation.exceptions import (
-    ModelNotFoundError,
-    OllamaUnavailableError,
-)
+from notabene.generation.base import GenerationBackend
 from notabene.storage.chroma_store import SearchResult
 
-logger = logging.getLogger("notabene.generation.ollama_client")
+logger = logging.getLogger("notabene.generation.rag_service")
 
-DEFAULT_OLLAMA_HOST: str = "http://localhost:11434"
-DEFAULT_MODEL_NAME: str = "llama3.1:8b"
-DEFAULT_REQUEST_TIMEOUT: float = 120.0
 MAX_CONTEXT_CHUNKS: int = 8
 DEFAULT_FALLBACK_FIELD_VALUE: str = "Non déterminé par le modèle"
 
@@ -67,7 +57,7 @@ class RAGAnswer:
         answer: Generated textual answer from the LLM.
         citations: List of source chunks explicitly cited in the answer.
         context_chunks_used: Number of retrieved chunks supplied in the context window.
-        model_name: Name of the LLM model used for generation.
+        model_name: Name of the model used for generation.
     """
 
     answer: str
@@ -76,30 +66,10 @@ class RAGAnswer:
     model_name: str
 
 
-def check_ollama_available(host: str = DEFAULT_OLLAMA_HOST, timeout: float = 5.0) -> bool:
-    """Quickly check if the local Ollama server is responsive without generating text.
-
-    Args:
-        host: HTTP URL of the Ollama server (default: http://localhost:11434).
-        timeout: Network timeout in seconds for the ping (default: 5.0).
-
-    Returns:
-        True if the Ollama server is reachable and responds, False otherwise.
-    """
-    try:
-        client = ollama.Client(host=host, timeout=timeout)
-        client.list()
-        logger.debug("Ollama server at '%s' is reachable and active", host)
-        return True
-    except (ollama.RequestError, ollama.ResponseError, httpx.HTTPError, OSError, ConnectionError) as err:
-        logger.debug("Ollama server at '%s' is unreachable: %s", host, err)
-        return False
-
-
 def _parse_summary_response(raw: str) -> StructuredSummary:
     """Parse structured summary fields from the raw LLM response using regex patterns.
 
-    Tolerant to minor formatting anomalies; substitutes missing fields with a default string.
+    Tolerant to minor formatting anomalies; substitutes missing fields with a default fallback string.
 
     Args:
         raw: Raw textual output from the LLM.
@@ -131,26 +101,15 @@ def _parse_summary_response(raw: str) -> StructuredSummary:
     )
 
 
-def summarize_document(
-    text: str,
-    model_name: str = DEFAULT_MODEL_NAME,
-    host: str = DEFAULT_OLLAMA_HOST,
-    timeout: float = DEFAULT_REQUEST_TIMEOUT,
-) -> StructuredSummary:
-    """Generate a structured, research-oriented summary of a document via local LLM.
+def summarize_document(text: str, backend: GenerationBackend) -> StructuredSummary:
+    """Generate a structured, research-oriented summary of a document using a generation backend.
 
     Args:
         text: Document text content to summarize.
-        model_name: Ollama model identifier (default: 'llama3.1:8b').
-        host: Ollama server endpoint.
-        timeout: Request timeout in seconds.
+        backend: Generation backend instance (Ollama, API, etc.).
 
     Returns:
         StructuredSummary containing problem, method, key result, limitations, and raw response.
-
-    Raises:
-        ModelNotFoundError: If the requested model is not installed locally.
-        OllamaUnavailableError: If the Ollama server cannot be reached.
     """
     system_prompt = (
         "Tu es un assistant de recherche académique rigoureux. "
@@ -163,63 +122,30 @@ def summarize_document(
         "LIMITES: [Limites reconnues, hypothèses restrictives ou perspectives]"
     )
 
-    logger.debug("Sending summarization request to model '%s' at '%s'", model_name, host)
+    logger.debug(
+        "Requesting structured summary with backend '%s' (model: '%s')",
+        backend.__class__.__name__,
+        backend.model_name,
+    )
 
-    try:
-        client = ollama.Client(host=host, timeout=timeout)
-        response = client.chat(
-            model=model_name,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": text},
-            ],
-            options={"temperature": 0.1},
-        )
-    except ollama.ResponseError as err:
-        if getattr(err, "status_code", None) == 404 or "not found" in str(err).lower():
-            logger.warning("Model '%s' not found in Ollama: %s", model_name, err)
-            raise ModelNotFoundError(model_name, cause=err) from err
-        logger.warning("Ollama response error for model '%s': %s", model_name, err)
-        raise OllamaUnavailableError(host, f"Erreur de réponse Ollama : {err}", cause=err) from err
-    except (ollama.RequestError, httpx.HTTPError, OSError, ConnectionError) as err:
-        logger.warning("Failed to connect to Ollama server at '%s': %s", host, err)
-        raise OllamaUnavailableError(
-            host, f"Impossible de contacter le serveur Ollama à {host} : {err}", cause=err
-        ) from err
-
-    raw_content = ""
-    if hasattr(response, "message") and hasattr(response.message, "content"):
-        raw_content = str(response.message.content)
-    elif isinstance(response, dict) and "message" in response and "content" in response["message"]:
-        raw_content = str(response["message"]["content"])
-    else:
-        raw_content = str(response)
-
+    raw_content = backend.chat(system_prompt=system_prompt, user_prompt=text, temperature=0.1)
     return _parse_summary_response(raw_content)
 
 
 def answer_with_rag(
     question: str,
     search_results: list[SearchResult],
-    model_name: str = DEFAULT_MODEL_NAME,
-    host: str = DEFAULT_OLLAMA_HOST,
-    timeout: float = DEFAULT_REQUEST_TIMEOUT,
+    backend: GenerationBackend,
 ) -> RAGAnswer:
     """Generate a factual, grounded answer to a question based strictly on retrieved search chunks.
 
     Args:
         question: User's query or research question.
         search_results: List of SearchResult chunks retrieved from semantic search.
-        model_name: Ollama model identifier.
-        host: Ollama server endpoint.
-        timeout: Request timeout in seconds.
+        backend: Generation backend instance.
 
     Returns:
         RAGAnswer containing the generated text, cited sources, and metadata.
-
-    Raises:
-        ModelNotFoundError: If the requested model is not installed.
-        OllamaUnavailableError: If Ollama is unreachable.
     """
     if not search_results:
         logger.debug("answer_with_rag called with empty search_results; returning immediate notice")
@@ -227,7 +153,7 @@ def answer_with_rag(
             answer="Aucune information trouvée dans les documents indexés pour répondre à cette question.",
             citations=[],
             context_chunks_used=0,
-            model_name=model_name,
+            model_name=backend.model_name,
         )
 
     # Take top K chunks without re-sorting
@@ -260,40 +186,16 @@ def answer_with_rag(
     )
 
     logger.debug(
-        "Sending RAG query to model '%s' with %d context chunks",
-        model_name,
+        "Requesting RAG answer from backend '%s' with %d context chunks",
+        backend.__class__.__name__,
         len(context_chunks),
     )
 
-    try:
-        client = ollama.Client(host=host, timeout=timeout)
-        response = client.chat(
-            model=model_name,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-            options={"temperature": 0.1},
-        )
-    except ollama.ResponseError as err:
-        if getattr(err, "status_code", None) == 404 or "not found" in str(err).lower():
-            logger.warning("Model '%s' not found in Ollama: %s", model_name, err)
-            raise ModelNotFoundError(model_name, cause=err) from err
-        logger.warning("Ollama response error for model '%s': %s", model_name, err)
-        raise OllamaUnavailableError(host, f"Erreur de réponse Ollama : {err}", cause=err) from err
-    except (ollama.RequestError, httpx.HTTPError, OSError, ConnectionError) as err:
-        logger.warning("Failed to connect to Ollama server at '%s': %s", host, err)
-        raise OllamaUnavailableError(
-            host, f"Impossible de contacter le serveur Ollama à {host} : {err}", cause=err
-        ) from err
-
-    raw_answer = ""
-    if hasattr(response, "message") and hasattr(response.message, "content"):
-        raw_answer = str(response.message.content)
-    elif isinstance(response, dict) and "message" in response and "content" in response["message"]:
-        raw_answer = str(response["message"]["content"])
-    else:
-        raw_answer = str(response)
+    raw_answer = backend.chat(
+        system_prompt=system_prompt,
+        user_prompt=user_content,
+        temperature=0.1,
+    )
 
     # Extract [Source N] citations present in the generated answer
     cited_indices = [int(m) for m in re.findall(r"\[Source\s+(\d+)\]", raw_answer, re.IGNORECASE)]
@@ -319,5 +221,5 @@ def answer_with_rag(
         answer=raw_answer,
         citations=citations,
         context_chunks_used=len(context_chunks),
-        model_name=model_name,
+        model_name=backend.model_name,
     )

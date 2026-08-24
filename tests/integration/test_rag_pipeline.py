@@ -5,12 +5,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from notabene.generation.ollama_client import (
+from notabene.generation import (
     Citation,
+    OllamaBackend,
     RAGAnswer,
     StructuredSummary,
     answer_with_rag,
-    check_ollama_available,
     summarize_document,
 )
 from notabene.storage.chroma_store import SearchResult
@@ -54,9 +54,11 @@ def test_search_then_rag_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
     mock_client.chat.return_value = mock_response
     monkeypatch.setattr("ollama.Client", lambda **kwargs: mock_client)
 
+    backend = OllamaBackend(model_name="llama3.1:8b")
     rag_answer: RAGAnswer = answer_with_rag(
         question="Quelle est la contribution principale du Transformer et de BERT ?",
         search_results=search_results,
+        backend=backend,
     )
 
     assert isinstance(rag_answer, RAGAnswer)
@@ -86,7 +88,8 @@ def test_search_then_rag_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
 )
 def test_real_ollama_smoke() -> None:
     """Smoke test running against a live local Ollama server."""
-    assert check_ollama_available() is True, "Local Ollama server is not running on localhost:11434"
+    backend = OllamaBackend()
+    assert backend.is_available() is True, "Local Ollama server is not running on localhost:11434"
 
     sample_text = (
         "Transformers have revolutionized natural language processing by replacing recurrent layers "
@@ -94,7 +97,7 @@ def test_real_ollama_smoke() -> None:
         "remains a primary bottleneck for processing long contexts."
     )
 
-    summary: StructuredSummary = summarize_document(sample_text)
+    summary: StructuredSummary = summarize_document(sample_text, backend=backend)
 
     assert isinstance(summary, StructuredSummary)
     assert summary.problem != ""
