@@ -215,5 +215,9 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
+# Local ChromaDB and data directory
+data/
+chroma_db/
+
 MVP.md
 ROADMAP.md

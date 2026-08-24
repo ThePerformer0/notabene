@@ -1,0 +1,408 @@
+"""Unit tests for the NotaBene Streamlit web application using AppTest."""
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+import streamlit as st
+from streamlit.testing.v1 import AppTest
+
+import notabene.generation as gen_mod
+import notabene.ingestion as ing_mod
+import notabene.processing as proc_mod
+import notabene.storage as storage_mod
+from notabene.generation import (
+    Citation,
+    OllamaBackend,
+    RAGAnswer,
+    StructuredSummary,
+)
+from notabene.storage.chroma_store import IndexedDocumentSummary, SearchResult
+import notabene.webapp.app as app_mod
+
+APP_PATH = str(Path(__file__).resolve().parent.parent.parent / "notabene" / "webapp" / "app.py")
+
+
+@pytest.fixture(autouse=True)
+def cleanup_streamlit_cache() -> None:
+    """Clear Streamlit resource cache before and after every test."""
+    st.cache_resource.clear()
+    yield
+    st.cache_resource.clear()
+
+
+@pytest.fixture(autouse=True)
+def bridge_app_namespace_to_imports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bridge any monkeypatches targeting notabene.webapp.app to the packages imported by AppTest."""
+    # Generation
+    monkeypatch.setattr(gen_mod, "create_backend", lambda *a, **k: app_mod.create_backend(*a, **k))
+    monkeypatch.setattr(gen_mod, "answer_with_rag", lambda *a, **k: app_mod.answer_with_rag(*a, **k))
+    monkeypatch.setattr(gen_mod, "summarize_document", lambda *a, **k: app_mod.summarize_document(*a, **k))
+
+    # Storage
+    monkeypatch.setattr(storage_mod, "get_chroma_client", lambda: MagicMock())
+    monkeypatch.setattr(storage_mod, "list_documents", lambda *a, **k: app_mod.list_documents(*a, **k))
+    monkeypatch.setattr(storage_mod, "delete_document", lambda *a, **k: app_mod.delete_document(*a, **k))
+    monkeypatch.setattr(storage_mod, "search", lambda *a, **k: app_mod.chroma_search(*a, **k))
+    monkeypatch.setattr(storage_mod, "get_document_full_text", lambda *a, **k: app_mod.get_document_full_text(*a, **k))
+    monkeypatch.setattr(storage_mod, "document_exists", lambda *a, **k: app_mod.document_exists(*a, **k))
+    monkeypatch.setattr(storage_mod, "store_embedded_chunks", lambda *a, **k: app_mod.store_embedded_chunks(*a, **k))
+    monkeypatch.setattr(storage_mod, "get_or_create_collection", lambda client: app_mod.get_cached_collection())
+
+    # Ingestion
+    monkeypatch.setattr(ing_mod, "compute_file_hash", lambda *a, **k: app_mod.compute_file_hash(*a, **k))
+    monkeypatch.setattr(ing_mod, "extract_pdf", lambda *a, **k: app_mod.extract_pdf(*a, **k))
+    monkeypatch.setattr(ing_mod, "extract_web_page", lambda *a, **k: app_mod.extract_web_page(*a, **k))
+
+    # Processing
+    monkeypatch.setattr(proc_mod, "chunk_text", lambda *a, **k: app_mod.chunk_text(*a, **k))
+    monkeypatch.setattr(proc_mod, "embed_chunks", lambda *a, **k: app_mod.embed_chunks(*a, **k))
+    monkeypatch.setattr(proc_mod, "embed_query", lambda *a, **k: app_mod.embed_query(*a, **k))
+
+
+@pytest.fixture
+def mock_empty_storage(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Fixture mocking the cached ChromaDB collection with an empty in-memory mock."""
+    mock_coll = MagicMock()
+    monkeypatch.setattr("notabene.webapp.app.get_cached_collection", lambda: mock_coll)
+    monkeypatch.setattr("notabene.webapp.app.list_documents", lambda coll: [])
+    return mock_coll
+
+
+def test_no_real_chromadb_directory_created_during_tests(
+    mock_empty_storage: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify that running the app in tests never creates a real ChromaDB directory on disk."""
+    # Isole le répertoire de travail courant sur un dossier temporaire vide,
+    # pour détecter sans ambiguïté toute création de répertoire ChromaDB réel.
+    monkeypatch.chdir(tmp_path)
+
+    mock_backend = MagicMock()
+    mock_backend.model_name = "llama3.1:8b"
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+
+    assert not at.exception
+
+    # Vérification directe et sans ambiguïté : aucun répertoire de
+    # persistance ChromaDB ne doit avoir été créé sur le disque.
+    from notabene.storage.chroma_store import DEFAULT_PERSIST_DIR
+
+    created_paths = list(tmp_path.rglob("*"))
+    assert not (tmp_path / DEFAULT_PERSIST_DIR).exists(), (
+        f"Un vrai répertoire ChromaDB a été créé pendant le test : "
+        f"{tmp_path / DEFAULT_PERSIST_DIR}. Contenu du répertoire de travail : {created_paths}"
+    )
+
+
+def test_app_loads_without_error(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that the Streamlit app loads all tabs and sidebar without unhandled exceptions."""
+    mock_backend = MagicMock(spec=OllamaBackend)
+    mock_backend.model_name = "llama3.1:8b"
+    mock_backend.is_available.return_value = True
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+
+    assert not at.exception
+    assert len(at.title) > 0
+    assert "NotaBene" in at.title[0].value
+
+
+def test_backend_status_not_checked_automatically_on_load(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that is_available() is NOT called on load, and only called upon refresh click."""
+    mock_backend = MagicMock(spec=OllamaBackend)
+    mock_backend.model_name = "llama3.1:8b"
+    mock_backend.is_available = MagicMock(return_value=True)
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+
+    assert not at.exception
+    # Ensure no network check occurred automatically during page load
+    mock_backend.is_available.assert_not_called()
+    assert any("Statut non vérifié" in inf.value for inf in at.sidebar.info)
+
+    # Click the refresh button in the sidebar
+    at.button(key="btn_refresh_backend_status").click().run()
+
+    assert not at.exception
+    mock_backend.is_available.assert_called_once()
+    assert any("Disponible" in s.value for s in at.sidebar.success)
+
+
+def test_sidebar_shows_ollama_status(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that sidebar displays success or error status upon explicit refresh click."""
+    # Test available Ollama
+    mock_backend_ok = MagicMock(spec=OllamaBackend)
+    mock_backend_ok.model_name = "llama3.1:8b"
+    mock_backend_ok.is_available.return_value = True
+
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend_ok)
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    at.button(key="btn_refresh_backend_status").click().run()
+
+    assert not at.exception
+    assert len(at.sidebar.success) > 0
+    assert "Disponible" in at.sidebar.success[0].value
+
+    # Test unavailable Ollama
+    mock_backend_down = MagicMock(spec=OllamaBackend)
+    mock_backend_down.model_name = "llama3.1:8b"
+    mock_backend_down.is_available.return_value = False
+
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend_down)
+    at_down = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    at_down.button(key="btn_refresh_backend_status").click().run()
+
+    assert not at_down.exception
+    assert len(at_down.sidebar.error) > 0
+    assert "Inaccessible" in at_down.sidebar.error[0].value
+
+
+def test_backend_status_resets_on_config_change(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that changing backend configuration resets the cached availability status to None."""
+    mock_backend = MagicMock(spec=OllamaBackend)
+    mock_backend.model_name = "llama3.1:8b"
+    mock_backend.is_available.return_value = True
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    at.button(key="btn_refresh_backend_status").click().run()
+
+    assert at.session_state["backend_available"] is True
+    assert any("Disponible" in s.value for s in at.sidebar.success)
+
+    # Change the model name
+    at.sidebar.text_input(key="sidebar_ollama_model").input("mistral:7b").run()
+
+    assert not at.exception
+    assert at.session_state["backend_available"] is None
+    assert any("Statut non vérifié" in inf.value for inf in at.sidebar.info)
+
+
+def test_add_pdf_tab_deduplication_skips_pipeline(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that an already indexed PDF skips chunking, embedding, and storage."""
+    mock_backend = MagicMock(spec=OllamaBackend)
+    mock_backend.model_name = "llama3.1:8b"
+    mock_backend.is_available.return_value = True
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    monkeypatch.setattr("notabene.webapp.app.compute_file_hash", lambda path: "mocked_hash_123")
+    monkeypatch.setattr("notabene.webapp.app.document_exists", lambda hash_val, coll: True)
+
+    mock_extract = MagicMock()
+    mock_chunk = MagicMock()
+    mock_embed = MagicMock()
+    mock_store = MagicMock()
+
+    monkeypatch.setattr("notabene.webapp.app.extract_pdf", mock_extract)
+    monkeypatch.setattr("notabene.webapp.app.chunk_text", mock_chunk)
+    monkeypatch.setattr("notabene.webapp.app.embed_chunks", mock_embed)
+    monkeypatch.setattr("notabene.webapp.app.store_embedded_chunks", mock_store)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    pdf_bytes = b"%PDF-1.4 sample test pdf file"
+    at.file_uploader(key="tab_add_pdf_uploader").upload("sample.pdf", pdf_bytes, "application/pdf").run()
+    at.button(key="btn_index_pdf").click().run()
+
+    assert not at.exception
+    mock_extract.assert_not_called()
+    mock_chunk.assert_not_called()
+    mock_embed.assert_not_called()
+    mock_store.assert_not_called()
+    assert any("déjà indexé" in w.value for w in at.warning)
+
+
+def test_search_tab_displays_results(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that search query returns and displays formatted SearchResult expanders."""
+    mock_backend = MagicMock(spec=OllamaBackend)
+    mock_backend.model_name = "llama3.1:8b"
+    mock_backend.is_available.return_value = True
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    fake_results = [
+        SearchResult(
+            document_id="doc_alpha_123",
+            source="deep_learning.pdf",
+            source_type="pdf",
+            title="Deep Learning Foundations",
+            author="Ian Goodfellow",
+            chunk_index=3,
+            text="Optimization in deep neural networks relies on stochastic gradient descent.",
+            score=0.92,
+            distance=0.08,
+        )
+    ]
+
+    monkeypatch.setattr("notabene.webapp.app.embed_query", lambda q: [0.1, 0.2, 0.3])
+    monkeypatch.setattr("notabene.webapp.app.chroma_search", lambda q, collection, top_k, source_type: fake_results)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    at.text_input(key="tab_search_query").input("gradient descent").run()
+    at.button(key="btn_run_search").click().run()
+
+    assert not at.exception
+    all_markdown = " ".join(m.value for m in at.markdown)
+    assert "passage(s) pertinent(s)" in all_markdown
+    assert "Ian Goodfellow" in all_markdown or any("Deep Learning Foundations" in exp.label for exp in at.expander)
+
+
+def test_ask_tab_warns_when_backend_not_verified(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that asking a question without verifying the backend warns the user to refresh first."""
+    mock_backend = MagicMock(spec=OllamaBackend)
+    mock_backend.model_name = "llama3.1:8b"
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    at.text_area(key="tab_rag_question").input("Quelle est la question ?").run()
+    at.button(key="btn_run_rag").click().run()
+
+    assert not at.exception
+    assert any("vérifier la disponibilité" in w.value for w in at.warning)
+
+
+def test_ask_tab_shows_answer_and_citations(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that ask question generates RAG answer with citation details when backend is verified."""
+    mock_backend = MagicMock(spec=OllamaBackend)
+    mock_backend.model_name = "llama3.1:8b"
+    mock_backend.is_available.return_value = True
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    fake_citations = [
+        Citation(
+            document_id="doc_rag_456",
+            title="Transformer Architecture",
+            source="attention.pdf",
+            chunk_index=1,
+        )
+    ]
+    fake_answer = RAGAnswer(
+        answer="Les Transformers utilisent le mécanisme d'auto-attention [Source 1].",
+        citations=fake_citations,
+        context_chunks_used=1,
+        model_name="llama3.1:8b",
+    )
+
+    monkeypatch.setattr("notabene.webapp.app.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.webapp.app.chroma_search", lambda q, collection, top_k, source_type: [])
+    monkeypatch.setattr("notabene.webapp.app.answer_with_rag", lambda question, search_results, backend: fake_answer)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    # Verify backend availability first
+    at.button(key="btn_refresh_backend_status").click().run()
+
+    at.text_area(key="tab_rag_question").input("Comment fonctionne l'attention ?").run()
+    at.button(key="btn_run_rag").click().run()
+
+    assert not at.exception
+    all_markdown = " ".join(m.value for m in at.markdown)
+    assert "Les Transformers utilisent le mécanisme d'auto-attention" in all_markdown
+    assert "Transformer Architecture" in all_markdown
+    assert "attention.pdf" in all_markdown
+
+
+def test_library_tab_delete_requires_confirmation(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that deleting a document requires a 2-step confirmation before calling delete_document."""
+    mock_backend = MagicMock(spec=OllamaBackend)
+    mock_backend.model_name = "llama3.1:8b"
+    mock_backend.is_available.return_value = True
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    fake_docs = [
+        IndexedDocumentSummary(
+            document_id="doc_to_delete_999",
+            source="old_paper.pdf",
+            source_type="pdf",
+            title="Old Research Paper",
+            author="John Doe",
+            chunk_count=5,
+        )
+    ]
+    monkeypatch.setattr("notabene.webapp.app.list_documents", lambda coll: fake_docs)
+
+    mock_delete = MagicMock(return_value=5)
+    monkeypatch.setattr("notabene.webapp.app.delete_document", mock_delete)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+
+    # Initial state: single delete trigger button exists
+    assert at.button(key="btn_trigger_delete") is not None
+    at.button(key="btn_trigger_delete").click().run()
+
+    # First click sets pending confirmation state; delete_document must NOT be called yet
+    assert not at.exception
+    mock_delete.assert_not_called()
+    assert at.session_state["pending_delete_id"] == "doc_to_delete_999"
+    assert any("supprimer définitivement" in w.value for w in at.warning)
+
+    # Second click confirms deletion
+    at.button(key="btn_confirm_delete").click().run()
+    assert not at.exception
+    mock_delete.assert_called_once_with("doc_to_delete_999", mock_empty_storage)
+    assert "pending_delete_id" not in at.session_state
+
+
+def test_summarize_tab_indexed_document(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that summarizing an indexed document retrieves full text and displays 4 structured sections."""
+    mock_backend = MagicMock(spec=OllamaBackend)
+    mock_backend.model_name = "llama3.1:8b"
+    mock_backend.is_available.return_value = True
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    fake_docs = [
+        IndexedDocumentSummary(
+            document_id="doc_sum_111",
+            source="paper_summary.pdf",
+            source_type="pdf",
+            title="Quantum Machine Learning",
+            author="Alice",
+            chunk_count=4,
+        )
+    ]
+    fake_summary = StructuredSummary(
+        problem="Bruit sur les processeurs quantiques NISQ.",
+        method="Circuits variationnels avec correction d'erreur.",
+        key_result="Accélération quadratique démontrée sur benchmark.",
+        limitations="Nombre limité de qubits physiques disponibles.",
+        raw_response="Raw model response",
+    )
+
+    monkeypatch.setattr("notabene.webapp.app.list_documents", lambda coll: fake_docs)
+    monkeypatch.setattr("notabene.webapp.app.get_document_full_text", lambda doc_id, coll: "Full quantum text content")
+    monkeypatch.setattr("notabene.webapp.app.summarize_document", lambda text, backend: fake_summary)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    # Verify backend availability first
+    at.button(key="btn_refresh_backend_status").click().run()
+
+    at.button(key="btn_sum_indexed").click().run()
+
+    assert not at.exception
+    assert any("Bruit sur les processeurs quantiques" in info.value for info in at.info)
+    assert any("Circuits variationnels" in info.value for info in at.info)
+    assert any("Accélération quadratique" in s.value for s in at.success)
+    assert any("Nombre limité de qubits" in w.value for w in at.warning)
