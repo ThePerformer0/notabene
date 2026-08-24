@@ -5,173 +5,221 @@
 ██║╚██╗██║██║   ██║   ██║   ██╔══██║██╔══██╗██╔══╝  ██║╚██╗██║██╔══╝  
 ██║ ╚████║╚██████╔╝   ██║   ██║  ██║██████╔╝███████╗██║ ╚████║███████╗
 ╚═╝  ╚═══╝ ╚═════╝    ╚═╝   ╚═╝  ╚═╝╚═════╝ ╚══════╝╚═╝  ╚═══╝╚══════╝
-                                                                    
+                                                                     
 ══════════════════════════════════════════════════════════════════════
  Research Knowledge Base                    by  The Performer  ◆
 ══════════════════════════════════════════════════════════════════════
 ```
 
-**Assistant intelligent de recherche académique — local par défaut, open-source.**
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Tests](https://img.shields.io/badge/tests-170%2B%20passing-brightgreen.svg)]()
+[![Coverage](https://img.shields.io/badge/coverage-89%25-brightgreen.svg)]()
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[![Streamlit](https://img.shields.io/badge/UI-Streamlit-FF4B4B.svg)](https://streamlit.io)
 
-NotaBene transforme une pile de PDF et de pages web en une base de connaissances personnelle, interrogeable par recherche sémantique, avec résumé structuré et questions-réponses sourcées (RAG) — le tout exécutable 100% en local et gratuitement, avec la possibilité optionnelle de brancher une API externe pour une meilleure qualité de génération.
+**Smart academic research assistant — local-first by default, 100% open-source.**
 
-![Vue d'ensemble de l'application NotaBene](img/Overview.png)
+[**English**] | [🇫🇷 Version Française](./README.fr.md)
 
-## Pourquoi NotaBene
+NotaBene turns your chaotic pile of research papers (PDFs) and web articles into a personal, searchable vector knowledge base. Ask questions with grounded source citations (RAG), generate structured academic summaries, and search by concept rather than just keywords — all running **100% locally and for free**, with an optional dual-backend to plug in your favorite cloud LLM when you need extra horsepower.
 
-Pendant la rédaction d'un mémoire de recherche (état de l'art sur l'analyse des bugs de concurrence), un problème récurrent : les sources s'accumulent, mais retrouver *quel document parlait de quelle idée* devient vite ingérable. NotaBene résout ce problème en transformant les documents en une base vectorielle exploitable pour la recherche et la rédaction.
+![NotaBene Web Interface Overview](img/Overview.png)
 
-## Fonctionnalités
+---
 
-- **Ingestion** de fichiers PDF et de pages web
-- **Découpage** du texte en chunks cohérents (respect des frontières de paragraphes/phrases)
-- **Indexation sémantique** via embeddings multilingues (`intfloat/multilingual-e5-base`)
-- **Recherche par sens**, pas seulement par mot-clé, avec filtrage par type de source
-- **Résumé structuré** orienté recherche (problème / méthode / résultat / limites)
-- **Questions-réponses sourcées (RAG)** : chaque réponse cite explicitement ses sources, sans jamais inventer d'information absente des documents indexés
-- **Déduplication** automatique par hash de contenu (évite de ré-indexer un document déjà traité)
-- **Moteur de génération interchangeable** : Ollama en local par défaut (gratuit, privé), ou une clé API externe compatible OpenAI si tu préfères une meilleure qualité/vitesse
-- **Deux interfaces** : une CLI complète (`notab`) et une interface web locale (Streamlit) pour qui n'est pas à l'aise avec un terminal
+## 💡 The Story (Why I Built This)
 
-## Architecture
+While writing my master's research thesis on *concurrency bug analysis in distributed systems*, I ran into a classic academic nightmare: dozens of PDFs, preprints, and blog posts were piling up in my downloads folder. Remembering *which paper introduced which algorithm*, or *which benchmark revealed which limitation*, became completely unmanageable.
 
-```
+I didn't want to upload sensitive research drafts to paid proprietary cloud tools, so I built **NotaBene**: a lightweight, modular research assistant that runs locally on your machine, respects your privacy, and actually cites exact document passages instead of hallucinating answers.
+
+---
+
+## ✨ Features
+
+- 📑 **Smart Ingestion**: Extracts text and metadata cleanly from PDFs (via PyMuPDF) and web articles (via Trafilatura).
+- 🧩 **Context-Aware Chunking**: Hierarchical text splitting respecting paragraphs, sentences, and window boundaries.
+- 🔍 **Semantic Search**: Search by meaning across your library using multilingual dense embeddings (`intfloat/multilingual-e5-base`), with source-type filtering.
+- 🎯 **Structured Research Summaries**: Instant 4-quadrant academic breakdown: **Problem**, **Method**, **Key Result**, and **Limitations**.
+- 💬 **Grounded Q&A (RAG)**: Answers questions strictly from your indexed documents, with explicit citations (`[Source 1]`, `[Source 2]`) and zero fabricated claims.
+- ⚡ **Content-Hash Deduplication**: Automatic SHA-256 fingerprinting prevents re-indexing documents you've already processed.
+- 🔄 **Dual-Engine LLM Support**: Runs 100% locally with [Ollama](https://ollama.com) (free & private), or connects to any OpenAI-compatible API (OpenAI, Gemini, Groq, Mistral, DeepSeek, OpenRouter).
+- 🖥️ **Two Interfaces**: A blazing-fast rich terminal CLI (`notab`) and a sleek, interactive web dashboard ([Streamlit](https://streamlit.io)).
+
+---
+
+## 🏗️ Architecture
+
+```text
 ┌─────────────┐     ┌──────────────┐     ┌─────────────────┐
-│  Ingestion  │ --> │  Traitement  │ --> │    Stockage      │
-│ PDF / Web   │     │ chunking,    │     │  vectoriel local │
-│             │     │ embeddings   │     │   (ChromaDB)     │
+│  Ingestion  │ --> │  Processing  │ --> │ Local Vector DB  │
+│  PDF / Web  │     │ chunking,    │     │   (ChromaDB)    │
+│             │     │ embeddings   │     │                 │
 └─────────────┘     └──────────────┘     └─────────────────┘
                                                    │
                      ┌──────────────┐              │
-                     │  Génération  │ <────────────┘
-                     │  (Ollama ou  │
-                     │  API externe)│
-                     │ résumé, RAG  │
+                     │  Generation  │ <────────────┘
+                     │ (Ollama or   │
+                     │ external API)│
+                     │ summary, RAG │
                      └──────────────┘
                               │
                     ┌─────────┴─────────┐
                     │                   │
              ┌─────────────┐     ┌─────────────┐
-             │  CLI notab  │     │  UI Streamlit│
+             │  CLI notab  │     │ Streamlit UI│
              └─────────────┘     └─────────────┘
 ```
 
-Chaque module (`ingestion`, `processing`, `storage`, `generation`) est indépendant, testé isolément (tests unitaires avec mocks) et testé en intégration (pipelines bout-en-bout). La CLI et l'interface web sont deux couches de présentation fines au-dessus des mêmes modules métier — aucune logique n'est dupliquée entre les deux.
+Each module (`ingestion`, `processing`, `storage`, `generation`) is completely decoupled, heavily tested in isolation with mocks, and verified end-to-end through integration pipelines. Both the CLI and Web App are thin presentation layers on top of the exact same core business logic — zero duplicated code.
 
-Le module `generation` repose sur une interface commune (`GenerationBackend`), avec deux implémentations interchangeables : `OllamaBackend` (local) et `APIBackend` (tout fournisseur compatible OpenAI — OpenAI, Groq, Mistral, DeepSeek, ou OpenRouter pour accéder à Claude/Gemini/autres via une seule clé).
+---
 
-## Stack technique
+## 🛠️ Tech Stack
 
-| Composant | Outil | Rôle |
+| Component | Tool / Library | Role |
 |---|---|---|
-| Extraction PDF | PyMuPDF | Texte + métadonnées |
-| Extraction web | trafilatura | Contenu principal nettoyé |
-| Chunking | Implémentation maison | Découpage paragraphe → phrase → fenêtre fixe |
-| Embeddings | sentence-transformers (`multilingual-e5-base`) | Vecteurs sémantiques normalisés |
-| Base vectorielle | ChromaDB | Stockage et recherche par similarité cosinus |
-| Génération LLM | Ollama (local) ou API compatible OpenAI | Résumé structuré, génération RAG |
-| CLI | Typer + Rich | Interface en ligne de commande |
-| Interface web | Streamlit | Interface graphique locale |
+| **PDF Extraction** | PyMuPDF (`fitz`) | High-speed text & metadata parsing |
+| **Web Extraction** | Trafilatura | Boilerplate removal & main article extraction |
+| **Chunking** | Custom implementation | Paragraph → sentence → sliding-window splitting |
+| **Embeddings** | `sentence-transformers` (`multilingual-e5-base`) | Normalized dense semantic vectors (768d) |
+| **Vector Database** | ChromaDB | Cosine-similarity vector storage & retrieval |
+| **LLM Generation** | Ollama (local) or OpenAI-compatible API | Structured synthesis, grounded RAG |
+| **Terminal CLI** | Typer + Rich | Colorized terminal UI with tables & panels |
+| **Web Interface** | Streamlit | Responsive tabbed interface with Material symbols |
 
-Tout tourne en local par défaut, sans clé API ni service payant obligatoire.
+---
 
-## Installation
+## 🚀 Quickstart & Installation
 
-Prérequis : Python ≥ 3.10.
+### Prerequisites
+- **Python ≥ 3.10**
+- *(Optional for local LLM)* [Ollama](https://ollama.com) installed and running.
 
 ```bash
+# 1. Clone the repository
 git clone https://github.com/ThePerformer0/notabene.git
 cd notabene
+
+# 2. Create and activate a virtual environment
 python -m venv venv
-source venv/bin/activate   # Windows : venv\Scripts\activate
+source venv/bin/activate       # On Windows: venv\Scripts\activate
+
+# 3. Install in editable mode with dev dependencies
 pip install -e ".[dev]"
 ```
 
-### Option A — Moteur de génération local (Ollama, gratuit et privé)
+---
 
-Installe [Ollama](https://ollama.com), lance-le, puis récupère un modèle :
+### Choosing your LLM Backend
+
+#### Option A — 100% Local & Private (Ollama)
+Install [Ollama](https://ollama.com), start the service, and pull your preferred model:
 ```bash
 ollama serve
-ollama pull llama3.1:8b
+ollama pull llama3.1:8b        # Or llama3.2:3b for lower RAM
 ```
 
-### Option B — Moteur de génération via API externe
+#### Option B — External API (Gemini, OpenAI, Groq, Mistral, OpenRouter)
+No heavy local setup required. Grab an API key from your provider and set it as an environment variable:
+```bash
+export NOTABENE_API_KEY="your-api-key"   # Windows PowerShell: $env:NOTABENE_API_KEY="your-api-key"
+```
 
-Aucune installation supplémentaire. Il te faut une clé API d'un fournisseur compatible OpenAI (OpenAI, Groq, Mistral, DeepSeek, ou [OpenRouter](https://openrouter.ai) pour accéder à Claude, Gemini et d'autres modèles via une seule clé). Renseigne-la soit via la variable d'environnement `NOTABENE_API_KEY`, soit directement dans la CLI ou l'interface web au moment de l'utiliser.
+> **💡 Tip for Gemini users**: Google AI Studio provides a free OpenAI-compatible endpoint! Set `base_url` to `https://generativelanguage.googleapis.com/v1beta/openai/` and model to `gemini-2.5-flash`.
 
-**Note pour Claude ou Gemini** : une clé API native Anthropic ou Google ne fonctionne pas directement ici (format de requête différent) — passe par OpenRouter avec ta clé OpenRouter et le nom de modèle correspondant (ex. `anthropic/claude-3.5-sonnet`).
+---
 
-## Utilisation — CLI
+## 💻 Usage — Terminal CLI (`notab`)
+
+NotaBene provides a clean, Unix-friendly command-line interface with formatted Rich output:
 
 ```bash
-# Indexer un PDF
-notab add pdf chemin/vers/article.pdf
+# Index a PDF document
+notab add pdf path/to/research_paper.pdf
 
-# Indexer une page web
-notab add web https://example.com/article
+# Index a web article
+notab add web https://arxiv.org/html/2301.00001
 
-# Recherche sémantique
-notab search "détection de race conditions par analyse statique" --top-k 5
+# Semantic search across your entire library
+notab search "concurrency bug detection static analysis" --top-k 5
 
-# Résumé structuré d'un document (fichier ou document_id déjà indexé), backend Ollama par défaut
-notab summarize chemin/vers/article.pdf
+# Structured academic summary (Problem / Method / Result / Limitations)
+notab summarize path/to/research_paper.pdf
 
-# Idem avec un backend API externe
-notab summarize chemin/vers/article.pdf --backend api --api-key sk-... --model gpt-4o-mini
+# Structured summary with an external API model
+notab summarize path/to/paper.pdf --backend api --model gpt-4o-mini
 
-# Question-réponse sourcée sur l'ensemble des documents indexés
-notab ask "Quelles approches existent pour la détection de race conditions ?"
+# Grounded Q&A (RAG) with strict citations
+notab ask "What are the key differences between dynamic and static analysis in this paper?"
 
-# Lister les documents indexés
+# List all indexed documents & chunk counts
 notab list
 
-# Supprimer un document
+# Remove a document from the vector store
 notab remove <document_id>
 ```
 
-## Utilisation — Interface web locale
+---
+
+## 🌐 Usage — Interactive Web Dashboard
+
+If you prefer a graphical interface, launch the Streamlit app:
 
 ```bash
 streamlit run notabene/webapp/app.py
 ```
 
-Ouvre une interface dans le navigateur avec 5 onglets (Ajouter, Rechercher, Question RAG, Résumé, Bibliothèque) et un panneau latéral pour choisir et configurer le moteur de génération. Contrairement à la CLI où chaque commande est un processus qui démarre puis meurt, l'interface Streamlit garde le modèle d'embedding chargé en mémoire tout au long de la session — nettement plus rapide à l'usage pour des actions répétées.
+The web dashboard keeps the embedding model warm in memory for instantaneous multi-turn searches across 5 dedicated tabs:
 
-### Question-réponse sourcée (RAG)
-Chaque réponse s'appuie strictement sur les passages pertinents de vos documents indexés et liste les sources associées :
+### 1. Grounded Question-Answering (RAG)
+Get syntheses that cite exact chunk references and paper titles:
 
-![Question-réponse sourcée RAG](img/Question-Answering%20Generation.png)
+![Question-Answering Generation](img/Question-Answering%20Generation.png)
 
-### Résumé structuré de document
-Synthèse d'un article en 4 quadrants d'analyse (Problème, Méthode, Résultat clé, Limites) :
+### 2. Structured Academic Summary
+Extract the 4 core pillars of any research paper in seconds:
 
-![Résumé structuré de recherche](img/Structured%20research%20summary.png)
+![Structured Research Summary](img/Structured%20research%20summary.png)
 
-## Tests
+---
 
+## 🧪 Testing & Code Quality
+
+NotaBene enforces strict software engineering standards:
+- **100% hermetic unit tests**: Zero network calls, zero unmocked LLM requests, and zero real disk writes during testing.
+- **Strong typing**: Full type annotations and `frozen=True` domain dataclasses.
+- **Typed exception hierarchy**: No bare `except Exception` blocks anywhere in the codebase.
+
+Run the test suite with coverage:
 ```bash
 pytest --cov=notabene -v
 ```
 
-La suite compte plus de 170 tests (unitaires + intégration), avec une couverture globale d'environ 90%. Convention du projet : aucun appel réseau, base de données réelle, ou chargement de modèle réel dans les tests unitaires (tout est mocké) ; les tests nécessitant un vrai modèle d'embedding ou un serveur Ollama réel sont désactivés par défaut et activables via des variables d'environnement (`NOTABENE_RUN_MODEL_TESTS`, `NOTABENE_RUN_OLLAMA_TESTS`).
+```text
+============================= 170 passed, 2 skipped in 99s =============================
+TOTAL COVERAGE: 89%
+```
 
-## Limites connues
+---
 
-- Pas d'OCR : un PDF scanné sans couche texte n'est pas exploitable tel quel.
-- Le chunking est basé sur le nombre de caractères, pas sur le nombre de tokens du modèle d'embedding — un raffinement futur pourrait aligner la taille des chunks sur la fenêtre de contexte exacte du modèle.
-- La qualité du résumé et des réponses RAG dépend directement du modèle utilisé (local ou API) ; un modèle local plus petit ira plus vite mais avec une qualité de synthèse moindre.
-- Pas de recherche hybride (mots-clés + vecteurs) pour l'instant — la recherche est purement sémantique.
-- Usage mono-utilisateur local, sans authentification ni gestion multi-bibliothèques ; l'interface Streamlit n'est pas conçue pour un déploiement public multi-utilisateurs en l'état.
-- `notab summarize` envoie le texte complet du document en un seul prompt — pour un document très long, ça peut dépasser la fenêtre de contexte du modèle utilisé.
+## 📌 Known Limitations
 
-## Feuille de route
+- **Scanned PDFs**: Requires a selectable text layer (OCR pipeline is planned for a future release).
+- **Context Size for Summaries**: `notab summarize` sends the full extracted text in a single prompt; papers exceeding the model's context window should be chunk-summarized.
+- **Single-User Local Design**: Built for personal academic workflows; not intended for multi-tenant multi-user deployments without an auth layer.
 
-- Vitrine web publique sur corpus de démonstration (sans upload libre, pour respecter les contraintes de ressources d'un hébergement gratuit)
-- Aide à la rédaction (génération de brouillons d'état de l'art à partir d'un sous-ensemble de documents)
-- Tags automatiques et regroupement thématique
-- OCR pour les PDF scannés
-- Découpage aligné sur le nombre de tokens plutôt que le nombre de caractères
+---
 
-## Licence
+## 🗺️ Roadmap
 
-Voir [LICENSE](./LICENSE).
+- [ ] **Token-Aware Chunking**: Tokenizer-aligned boundary splitting.
+- [ ] **Hybrid Search**: BM25 keyword matching fused with dense vector cosine similarity.
+- [ ] **OCR Engine**: Tesseract integration for scanned historical documents.
+- [ ] **Synthesis Draft Generator**: State-of-the-art draft synthesis across user-selected document subsets.
+
+---
+
+## 📄 License
+
+Distributed under the [MIT License](./LICENSE). Feel free to use, modify, and build upon it!
