@@ -12,7 +12,7 @@
 ```
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Tests](https://img.shields.io/badge/tests-176%20r%C3%A9ussis-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/tests-177%20r%C3%A9ussis-brightgreen.svg)]()
 [![Coverage](https://img.shields.io/badge/couverture-89%25-brightgreen.svg)]()
 [![License: MIT](https://img.shields.io/badge/Licence-MIT-yellow.svg)](./LICENSE)
 [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://notabene-by-theperformer.streamlit.app/)
@@ -22,6 +22,8 @@
 **Assistant intelligent de recherche académique — local par défaut, open-source.**
 
 > 🎯 **Démo en ligne disponible** : Testez NotaBene directement sans installation sur [**notabene-by-theperformer.streamlit.app**](https://notabene-by-theperformer.streamlit.app/) — corpus pré-indexé d'articles fondateurs en RAG & NLP, propulsé par Google Gemini 2.5 Flash.
+> 
+> *Note : Sur le forfait gratuit de Streamlit Cloud, l'application peut mettre 1 à 2 minutes à démarrer lors du premier accès (démarrage à froid / cold start).*
 
 NotaBene transforme une pile de PDF et de pages web en une base de connaissances personnelle, interrogeable par recherche sémantique, avec résumé structuré et questions-réponses sourcées (RAG) — le tout exécutable 100% en local et gratuitement, avec la possibilité optionnelle de brancher une API externe pour une meilleure qualité de génération.
 
@@ -189,6 +191,8 @@ git push origin main
    NOTABENE_DEMO_MODE = "1"
    ```
 3. Cliquez sur **"Deploy!"**.
+ 
+> ⏳ **Temps de chargement initial** : Sur l'hébergement gratuit Streamlit Cloud, l'application est mise en veille après inactivité. Le tout premier chargement peut prendre 1 à 2 minutes le temps de provisionner la machine et d'initialiser le modèle d'embeddings.
 
 ---
 

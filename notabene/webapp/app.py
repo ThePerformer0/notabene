@@ -80,7 +80,7 @@ from notabene.storage.chroma_store import DEFAULT_PERSIST_DIR
 logger = logging.getLogger("notabene.webapp")
 
 # ---------------------------------------------------------------------------
-# Constantes du mode démo
+# Demo mode constants
 # ---------------------------------------------------------------------------
 
 DEMO_PERSIST_DIR: str = "demo_data/chroma_db"
@@ -88,7 +88,7 @@ DEMO_GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/op
 DEMO_GEMINI_MODEL: str = "gemini-2.5-flash"
 DEMO_REPO_URL: str = "https://github.com/ThePerformer0/notabene"
 
-# Clés de secrets Streamlit attendues en mode démo
+# Streamlit secrets keys expected in demo mode
 _SECRET_KEY_API_KEY: str = "NOTABENE_API_KEY"
 _SECRET_KEY_BASE_URL: str = "NOTABENE_API_BASE_URL"
 _SECRET_KEY_MODEL: str = "NOTABENE_API_MODEL"
@@ -123,46 +123,40 @@ DOMAIN_EXCEPTIONS = (
 
 
 # ---------------------------------------------------------------------------
-# Mode démo
+# Demo mode helpers
 # ---------------------------------------------------------------------------
 
 
 def _is_demo_mode() -> bool:
-    """Indique si l'application tourne en mode démo public.
+    """Check if the application is running in public demo mode.
 
-    Activé par la variable d'environnement ``NOTABENE_DEMO_MODE`` dont la
-    valeur est non vide (ex: ``"1"``).  Centralisé ici pour éviter toute
-    vérification dispersée dans le reste du fichier.
+    Activated by the ``NOTABENE_DEMO_MODE`` environment variable when non-empty
+    (e.g., ``"1"``). Centralized here to avoid scattered checks.
 
     Returns:
-        True si le mode démo est activé, False sinon.
+        True if demo mode is enabled, False otherwise.
     """
     return bool(os.environ.get("NOTABENE_DEMO_MODE", "").strip())
 
 
 def _get_demo_api_key() -> str:
-    """Récupère la clé API depuis st.secrets ou la variable d'environnement.
+    """Retrieve API key from st.secrets or environment variable.
 
-    Tente d'abord ``st.secrets`` via une importation défensive qui intercepte
-    ``StreamlitSecretNotFoundError`` (levée quand aucun ``secrets.toml``
-    n'existe, y compris en contexte de test).  Priorité : ``st.secrets`` >
-    variable d'environnement ``NOTABENE_API_KEY``.  Ne lit jamais un champ
-    de saisie utilisateur.
+    Attempts ``st.secrets`` with defensive handling for
+    ``StreamlitSecretNotFoundError``. Priority: ``st.secrets`` >
+    ``NOTABENE_API_KEY`` env var. Never reads user input.
 
     Returns:
-        Clé API non vide.
+        Non-empty API key string.
 
     Raises:
-        KeyError: Si aucune clé n'est trouvée (ni secrets ni env).
+        KeyError: If no API key is found.
     """
-    # 1. Secrets Streamlit Cloud — StreamlitSecretNotFoundError n'hérite pas
-    #    de KeyError ; on l'intercepte via son module pour ne pas masquer
-    #    d'autres erreurs non liées aux secrets.
     try:
         from streamlit.runtime.secrets import StreamlitSecretNotFoundError  # noqa: PLC0415
         _secrets_error: type[Exception] = StreamlitSecretNotFoundError
     except ImportError:
-        _secrets_error = KeyError  # fallback si l'API interne change
+        _secrets_error = KeyError
 
     try:
         key = st.secrets.get(_SECRET_KEY_API_KEY, "")
@@ -171,43 +165,38 @@ def _get_demo_api_key() -> str:
     except (AttributeError, _secrets_error):  # type: ignore[misc]
         pass
 
-    # 2. Fallback variable d'environnement
+    # Fallback to environment variable
     env_key = os.environ.get("NOTABENE_API_KEY", "").strip()
     if env_key:
         return env_key
 
     raise KeyError(
-        f"Clé API introuvable : ni st.secrets['{_SECRET_KEY_API_KEY}'] "
-        "ni la variable d'environnement NOTABENE_API_KEY ne sont définies."
+        f"API key not found: neither st.secrets['{_SECRET_KEY_API_KEY}'] "
+        "nor NOTABENE_API_KEY environment variable are defined."
     )
 
 
 def _configure_demo_backend() -> GenerationBackend | None:
-    """Configure silencieusement le backend API Gemini pour le mode démo.
+    """Silently configure the Gemini API backend for demo mode.
 
-    Lit la clé API, l'URL de base et le nom du modèle depuis ``st.secrets``
-    avec des valeurs par défaut pointant vers l'endpoint Gemini officiel.
-    Affiche un ``st.error`` et retourne ``None`` si la clé est absente —
-    un visiteur ne peut jamais saisir sa propre clé en mode démo.
+    Reads the API key, base URL, and model name from ``st.secrets`` with
+    defaults pointing to the official Google Gemini endpoint. Shows an error
+    and returns ``None`` if the key is missing.
 
     Returns:
-        Instance ``GenerationBackend`` configurée, ou ``None`` si la clé est
-        manquante.
+        Configured GenerationBackend instance, or None if key is missing.
     """
     try:
         api_key = _get_demo_api_key()
     except KeyError:
         st.error(
-            "⚠️ Démo mal configurée — contactez l'administrateur. "
-            "(Clé API Gemini absente des secrets Streamlit.)",
+            "⚠️ Demo misconfigured — please contact administrator. "
+            "(Gemini API key missing from Streamlit secrets.)",
             icon=":material/error:",
         )
-        logger.error("Mode démo : clé API introuvable dans st.secrets ni dans l'environnement.")
+        logger.error("Demo mode: API key not found in st.secrets or environment.")
         return None
 
-    # Lecture des paramètres optionnels depuis st.secrets avec fallback
-    # Utilise le même pattern défensif que _get_demo_api_key pour intercepter
-    # StreamlitSecretNotFoundError si secrets.toml est absent.
     try:
         from streamlit.runtime.secrets import StreamlitSecretNotFoundError  # noqa: PLC0415
         _se: type[Exception] = StreamlitSecretNotFoundError
@@ -235,13 +224,14 @@ def _configure_demo_backend() -> GenerationBackend | None:
         )
     except APIAuthenticationError as err:
         st.error(
-            f"⚠️ Démo mal configurée — contactez l'administrateur. ({err})",
+            f"⚠️ Demo misconfigured — please contact administrator. ({err})",
             icon=":material/error:",
         )
-        logger.error("Mode démo : échec d'initialisation du backend API : %s", err)
+        logger.error("Demo mode: API backend initialization failed: %s", err)
         return None
 
     return backend
+
 
 
 # ---------------------------------------------------------------------------
@@ -270,11 +260,11 @@ def handle_app_errors(action_name: str) -> Generator[None, None, None]:
         yield
     except DOMAIN_EXCEPTIONS as err:
         logger.error("Error during %s: %s", action_name, err)
-        st.error(f"Erreur : {err}", icon=":material/error:")
+        st.error(f"Error: {err}", icon=":material/error:")
 
 
 # ---------------------------------------------------------------------------
-# Rendu des résumés
+# Summary Rendering
 # ---------------------------------------------------------------------------
 
 
@@ -282,33 +272,32 @@ def _render_structured_summary(summary: StructuredSummary) -> None:
     """Render the 4 structured summary sections in a clean dual-column layout."""
     col1, col2 = st.columns(2)
     with col1:
-        st.markdown("#### :material/help_outline: Problème")
+        st.markdown("#### :material/help_outline: Problem")
         st.info(summary.problem)
-        st.markdown("#### :material/emoji_events: Résultat clé")
+        st.markdown("#### :material/emoji_events: Key Result")
         st.success(summary.key_result)
     with col2:
-        st.markdown("#### :material/psychology: Méthode")
+        st.markdown("#### :material/psychology: Method")
         st.info(summary.method)
-        st.markdown("#### :material/warning: Limites")
+        st.markdown("#### :material/warning: Limitations")
         st.warning(summary.limitations)
 
-    with st.expander("Voir la réponse brute du modèle", expanded=False):
-        st.text_area("Réponse brute", value=summary.raw_response, height=150, disabled=True)
+    with st.expander("View raw model response", expanded=False):
+        st.text_area("Raw response", value=summary.raw_response, height=150, disabled=True)
 
 
 # ---------------------------------------------------------------------------
-# Sidebar — configuration backend
+# Sidebar — Backend Configuration
 # ---------------------------------------------------------------------------
 
 
 def _backend_config_fingerprint(
     kind: str, model_name: str, host_or_base_url: str, api_key: str
 ) -> tuple[str, str, str, bool]:
-    """Fingerprint léger de la configuration backend pour détecter un changement.
+    """Lightweight backend configuration fingerprint for detecting changes.
 
-    N'inclut PAS la clé API en clair dans le fingerprint stocké — seulement
-    un booléen indiquant sa présence — pour éviter de garder une seconde
-    copie de la clé ailleurs que dans st.session_state['saved_api_key'].
+    Does NOT include the raw API key in the stored fingerprint — only a boolean
+    indicating presence — to prevent storing sensitive keys elsewhere.
     """
     return (kind, model_name, host_or_base_url, bool(api_key))
 
@@ -316,33 +305,31 @@ def _backend_config_fingerprint(
 def configure_backend_sidebar() -> GenerationBackend | None:
     """Configure the LLM generation backend from the sidebar and return the instance.
 
-    En mode démo, le backend est verrouillé sur l'API Gemini via les secrets
-    Streamlit — aucun sélecteur radio ni champ de saisie de clé n'est affiché.
-    En mode normal, le comportement est identique à avant.
+    In demo mode, the backend is locked to the Gemini API via Streamlit secrets —
+    no radio selector or key input is shown. In normal mode, full options are displayed.
 
     Returns:
-        Instance ``GenerationBackend`` configurée, ou ``None`` si indisponible.
+        Configured GenerationBackend instance, or None if unavailable.
     """
-    st.sidebar.header(":material/tune: Moteur de génération")
+    st.sidebar.header(":material/tune: Generation Engine")
 
     # ------------------------------------------------------------------
-    # MODE DÉMO : backend verrouillé sur Gemini via st.secrets
+    # DEMO MODE: backend locked to Gemini via st.secrets
     # ------------------------------------------------------------------
     if _is_demo_mode():
         st.sidebar.info(
-            ":material/lock: Mode démo — backend Gemini (lecture seule).",
+            ":material/lock: Demo mode — Gemini backend (read-only).",
             icon=None,
         )
         backend = _configure_demo_backend()
 
-        # Statut de disponibilité (même logique qu'en mode normal)
         col_status, col_refresh = st.sidebar.columns([3, 1])
         with col_refresh:
             if st.button(
                 "",
                 icon=":material/refresh:",
                 key="btn_refresh_backend_status",
-                help="Vérifier la disponibilité",
+                help="Check availability",
             ):
                 with st.spinner(""):
                     if backend is not None:
@@ -353,21 +340,21 @@ def configure_backend_sidebar() -> GenerationBackend | None:
         with col_status:
             availability = st.session_state.get("backend_available")
             if availability is None:
-                st.info("Statut non vérifié — cliquez sur actualiser.", icon=":material/help:")
+                st.info("Status not checked — click refresh.", icon=":material/help:")
             elif availability:
-                st.success("Disponible", icon=":material/check_circle:")
+                st.success("Available", icon=":material/check_circle:")
             else:
-                st.error("Inaccessible", icon=":material/cancel:")
+                st.error("Unavailable", icon=":material/cancel:")
 
         st.session_state["backend"] = backend
         return backend
 
     # ------------------------------------------------------------------
-    # MODE NORMAL : sélecteur libre Ollama / API externe
+    # NORMAL MODE: Ollama / External API selector
     # ------------------------------------------------------------------
     backend_kind_label = st.sidebar.radio(
-        "Type de backend",
-        options=["Ollama (local)", "API externe"],
+        "Backend type",
+        options=["Ollama (local)", "External API"],
         index=0,
         key="sidebar_backend_kind",
     )
@@ -378,9 +365,9 @@ def configure_backend_sidebar() -> GenerationBackend | None:
 
     if backend_kind_label == "Ollama (local)":
         model_name = st.sidebar.text_input(
-            "Nom du modèle Ollama",
+            "Ollama model name",
             value=DEFAULT_MODEL_NAME,
-            help="Identifiant du modèle Ollama (ex: llama3.1:8b, mistral:7b)",
+            help="Ollama model identifier (e.g. llama3.1:8b, mistral:7b)",
             key="sidebar_ollama_model",
         )
         host_or_base_url = DEFAULT_OLLAMA_HOST
@@ -388,27 +375,27 @@ def configure_backend_sidebar() -> GenerationBackend | None:
     else:
         default_key = os.environ.get("NOTABENE_API_KEY", "")
         api_key_str = st.sidebar.text_input(
-            "Clé API",
+            "API key",
             type="password",
             value=st.session_state.get("saved_api_key", default_key),
-            help="Clé API gardée uniquement en mémoire pour la session.",
+            help="API key kept only in memory for this session.",
             key="sidebar_api_key_input",
         )
         if api_key_str:
             st.session_state["saved_api_key"] = api_key_str
 
         model_name = st.sidebar.text_input(
-            "Nom du modèle API",
+            "API model name",
             value=DEFAULT_API_MODEL_NAME,
-            help="Modèle compatible OpenAI (ex: gpt-4o-mini, anthropic/claude-3.5-sonnet)",
+            help="OpenAI-compatible model (e.g. gpt-4o-mini, anthropic/claude-3.5-sonnet)",
             key="sidebar_api_model",
         )
         host_or_base_url = st.sidebar.text_input(
-            "URL de base (optionnel)",
+            "Base URL (optional)",
             value=DEFAULT_API_BASE_URL,
             help=(
-                "Endpoint compatible OpenAI (ex: Groq, Mistral, DeepSeek, Together AI, LM Studio, vLLM). "
-                "Pour Claude ou Gemini, passez par OpenRouter (https://openrouter.ai/api/v1)."
+                "OpenAI-compatible endpoint (e.g. Groq, Mistral, DeepSeek, Together AI, LM Studio, vLLM). "
+                "For Claude or Gemini, provide their respective OpenAI-compatible endpoint."
             ),
             key="sidebar_api_base_url",
         )
@@ -422,10 +409,10 @@ def configure_backend_sidebar() -> GenerationBackend | None:
                     base_url=host_or_base_url.strip() or DEFAULT_API_BASE_URL,
                 )
             except APIAuthenticationError as err:
-                st.sidebar.error(f"Erreur d'authentification : {err}", icon=":material/cancel:")
+                st.sidebar.error(f"Authentication error: {err}", icon=":material/cancel:")
                 backend = None
         else:
-            st.sidebar.warning("Veuillez renseigner votre clé API.", icon=":material/key:")
+            st.sidebar.warning("Please provide your API key.", icon=":material/key:")
             backend = None
 
     current_fingerprint = _backend_config_fingerprint(
@@ -435,7 +422,6 @@ def configure_backend_sidebar() -> GenerationBackend | None:
         api_key=api_key_str,
     )
 
-    # Si la config a changé depuis le dernier check, invalide le statut en cache
     if st.session_state.get("backend_fingerprint") != current_fingerprint:
         st.session_state["backend_available"] = None
         st.session_state["backend_fingerprint"] = current_fingerprint
@@ -446,7 +432,7 @@ def configure_backend_sidebar() -> GenerationBackend | None:
             "",
             icon=":material/refresh:",
             key="btn_refresh_backend_status",
-            help="Vérifier la disponibilité",
+            help="Check availability",
         ):
             with st.spinner(""):
                 if backend is not None:
@@ -457,11 +443,11 @@ def configure_backend_sidebar() -> GenerationBackend | None:
     with col_status:
         availability = st.session_state.get("backend_available")
         if availability is None:
-            st.info("Statut non vérifié — cliquez sur actualiser.", icon=":material/help:")
+            st.info("Status not checked — click refresh.", icon=":material/help:")
         elif availability:
-            st.success("Disponible", icon=":material/check_circle:")
+            st.success("Available", icon=":material/check_circle:")
         else:
-            st.error("Inaccessible", icon=":material/cancel:")
+            st.error("Unavailable", icon=":material/cancel:")
 
     st.session_state["backend"] = backend
     return backend
@@ -481,14 +467,14 @@ def main() -> None:
     )
 
     st.title(":material/menu_book: NotaBene")
-    st.caption("Assistant intelligent de recherche académique — Ingestion, Recherche sémantique & RAG")
+    st.caption("Intelligent academic research assistant — Ingestion, Semantic Search & RAG")
 
-    # Bannière mode démo (affichée avant tout le reste)
+    # Demo mode banner (displayed at the very top)
     if _is_demo_mode():
         st.info(
-            "🔒 **Démo publique en lecture seule** — corpus fixe, backend Gemini. "
-            "Pour indexer vos propres documents, installez NotaBene en local "
-            f"([voir README]({DEMO_REPO_URL})).",
+            "🔒 **Public Read-Only Demo** — fixed corpus, Gemini backend. "
+            "To index your own documents, install NotaBene locally "
+            f"([see README]({DEMO_REPO_URL})).",
             icon=":material/info:",
         )
 
@@ -496,37 +482,37 @@ def main() -> None:
     collection = get_cached_collection()
 
     tab_add, tab_search, tab_ask, tab_summarize, tab_library = st.tabs([
-        ":material/upload_file: Ajouter",
-        ":material/search: Rechercher",
-        ":material/forum: Question (RAG)",
-        ":material/summarize: Résumé",
-        ":material/local_library: Bibliothèque",
+        ":material/upload_file: Add",
+        ":material/search: Search",
+        ":material/forum: Ask (RAG)",
+        ":material/summarize: Summary",
+        ":material/local_library: Library",
     ])
 
     # ==========================================
-    # ONGLET 1 : AJOUTER
+    # TAB 1: ADD
     # ==========================================
     with tab_add:
         if _is_demo_mode():
-            # Mode démo : onglet Ajouter désactivé (corpus pré-indexé fixe)
+            # Demo mode: Add tab is disabled (fixed pre-indexed corpus)
             st.info(
-                "📦 Cette démo publique utilise un **corpus pré-indexé fixe**. "
-                "Clonez le dépôt pour indexer vos propres documents en local :\n\n"
+                "📦 This public demo uses a **fixed pre-indexed corpus**. "
+                "Clone the repository to index your own documents locally:\n\n"
                 f"```bash\ngit clone {DEMO_REPO_URL}.git\ncd notabene\npip install -e '.[dev]'\n"
-                "notab add pdf votre_article.pdf\n```",
+                "notab add pdf your_paper.pdf\n```",
                 icon=":material/info:",
             )
         else:
-            st.subheader("Ajouter un document PDF")
+            st.subheader("Add a PDF Document")
             uploaded_pdf = st.file_uploader(
-                "Sélectionner un fichier PDF",
+                "Select a PDF file",
                 type=["pdf"],
                 key="tab_add_pdf_uploader",
             )
-            force_pdf = st.checkbox("Ré-indexer quand même (forcer)", key="tab_add_force_pdf")
+            force_pdf = st.checkbox("Re-index anyway (force)", key="tab_add_force_pdf")
 
-            if st.button("Indexer le PDF", type="primary", disabled=uploaded_pdf is None, key="btn_index_pdf"):
-                with handle_app_errors("indexation PDF"):
+            if st.button("Index PDF", type="primary", disabled=uploaded_pdf is None, key="btn_index_pdf"):
+                with handle_app_errors("PDF indexing"):
                     if uploaded_pdf is not None:
                         with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp_file:
                             tmp_file.write(uploaded_pdf.getbuffer())
@@ -536,22 +522,22 @@ def main() -> None:
                             quick_hash = compute_file_hash(temp_path)
                             if not force_pdf and document_exists(quick_hash, collection):
                                 st.warning(
-                                    f"Document déjà indexé (hash : {quick_hash[:12]}...). "
-                                    "Cochez 'Ré-indexer quand même' pour forcer.",
+                                    f"Document already indexed (hash: {quick_hash[:12]}...). "
+                                    "Check 'Re-index anyway' to force.",
                                     icon=":material/info:",
                                 )
                             else:
-                                with st.status("Indexation du document PDF en cours...", expanded=True) as status:
-                                    status.write("1/4 — Extraction du texte et des métadonnées du PDF...")
+                                with st.status("Indexing PDF document...", expanded=True) as status:
+                                    status.write("1/4 — Extracting text and metadata from PDF...")
                                     extracted = extract_pdf(temp_path)
 
-                                    status.write(f"2/4 — Découpage du texte en chunks ({len(extracted.full_text)} caractères)...")
+                                    status.write(f"2/4 — Splitting text into chunks ({len(extracted.full_text)} characters)...")
                                     chunks = chunk_text(extracted.full_text)
 
-                                    status.write(f"3/4 — Génération des embeddings pour {len(chunks)} chunks...")
+                                    status.write(f"3/4 — Generating embeddings for {len(chunks)} chunks...")
                                     embedded_chunks = embed_chunks(chunks)
 
-                                    status.write("4/4 — Stockage dans la base vectorielle ChromaDB...")
+                                    status.write("4/4 — Storing into ChromaDB vector store...")
                                     metadata = DocumentMetadata(
                                         document_id=extracted.file_hash,
                                         source_type="pdf",
@@ -561,14 +547,14 @@ def main() -> None:
                                     )
                                     stored_count = store_embedded_chunks(embedded_chunks, metadata, collection)
                                     status.update(
-                                        label=f"Indexation réussie ({stored_count} chunks stockés)",
+                                        label=f"Indexing successful ({stored_count} chunks stored)",
                                         state="complete",
                                         expanded=False,
                                     )
 
                                 display_title = extracted.title or uploaded_pdf.name
                                 st.success(
-                                    f"Document PDF '{display_title}' indexé avec succès "
+                                    f"PDF document '{display_title}' indexed successfully "
                                     f"({stored_count} chunks, ID: {extracted.file_hash[:12]}...).",
                                     icon=":material/check_circle:",
                                 )
@@ -577,36 +563,36 @@ def main() -> None:
 
             st.divider()
 
-            st.subheader("Ajouter une page Web")
+            st.subheader("Add a Web Page")
             url_input = st.text_input(
-                "URL de l'article ou page Web",
+                "Article or Web page URL",
                 placeholder="https://example.com/article",
                 key="tab_add_web_url",
             )
-            force_web = st.checkbox("Ré-indexer quand même (forcer)", key="tab_add_force_web")
+            force_web = st.checkbox("Re-index anyway (force)", key="tab_add_force_web")
 
-            if st.button("Indexer la page Web", type="primary", disabled=not bool(url_input.strip()), key="btn_index_web"):
-                with handle_app_errors("indexation Web"):
+            if st.button("Index Web Page", type="primary", disabled=not bool(url_input.strip()), key="btn_index_web"):
+                with handle_app_errors("Web indexing"):
                     clean_url = url_input.strip()
-                    with st.status("Indexation de la page Web en cours...", expanded=True) as status:
-                        status.write("1/4 — Téléchargement et extraction du contenu...")
+                    with st.status("Indexing web page...", expanded=True) as status:
+                        status.write("1/4 — Downloading and extracting content...")
                         extracted_web = extract_web_page(clean_url)
 
                         if not force_web and document_exists(extracted_web.content_hash, collection):
-                            status.update(label="Page Web déjà indexée", state="complete", expanded=False)
+                            status.update(label="Web page already indexed", state="complete", expanded=False)
                             st.warning(
-                                f"Page Web déjà indexée (hash : {extracted_web.content_hash[:12]}...). "
-                                "Cochez 'Ré-indexer quand même' pour forcer.",
+                                f"Web page already indexed (hash: {extracted_web.content_hash[:12]}...). "
+                                "Check 'Re-index anyway' to force.",
                                 icon=":material/info:",
                             )
                         else:
-                            status.write(f"2/4 — Découpage du texte en chunks ({len(extracted_web.text)} caractères)...")
+                            status.write(f"2/4 — Splitting text into chunks ({len(extracted_web.text)} characters)...")
                             chunks = chunk_text(extracted_web.text)
 
-                            status.write(f"3/4 — Génération des embeddings pour {len(chunks)} chunks...")
+                            status.write(f"3/4 — Generating embeddings for {len(chunks)} chunks...")
                             embedded_chunks = embed_chunks(chunks)
 
-                            status.write("4/4 — Stockage dans ChromaDB...")
+                            status.write("4/4 — Storing into ChromaDB...")
                             metadata = DocumentMetadata(
                                 document_id=extracted_web.content_hash,
                                 source_type="web",
@@ -616,38 +602,38 @@ def main() -> None:
                             )
                             stored_count = store_embedded_chunks(embedded_chunks, metadata, collection)
                             status.update(
-                                label=f"Indexation réussie ({stored_count} chunks stockés)",
+                                label=f"Indexing successful ({stored_count} chunks stored)",
                                 state="complete",
                                 expanded=False,
                             )
 
                             display_title = extracted_web.title or extracted_web.url
                             st.success(
-                                f"Page Web '{display_title}' indexée avec succès "
+                                f"Web page '{display_title}' indexed successfully "
                                 f"({stored_count} chunks, ID: {extracted_web.content_hash[:12]}...).",
                                 icon=":material/check_circle:",
                             )
 
     # ==========================================
-    # ONGLET 2 : RECHERCHER
+    # TAB 2: SEARCH
     # ==========================================
     with tab_search:
-        st.subheader("Recherche sémantique dans les documents")
+        st.subheader("Semantic Search Across Documents")
         search_query = st.text_input(
-            "Requête de recherche",
-            placeholder="Ex: Architecture des Transformers et mécanismes d'attention...",
+            "Search query",
+            placeholder="e.g. Transformer architecture and self-attention mechanisms...",
             key="tab_search_query",
         )
         col_k, col_src = st.columns([1, 1])
         with col_k:
-            search_top_k = st.slider("Nombre maximal de résultats (top-k)", min_value=1, max_value=20, value=5, key="tab_search_k")
+            search_top_k = st.slider("Max results (top-k)", min_value=1, max_value=20, value=5, key="tab_search_k")
         with col_src:
-            search_src = st.selectbox("Type de source", options=["Tous", "PDF", "Web"], key="tab_search_src")
+            search_src = st.selectbox("Source type", options=["All", "PDF", "Web"], key="tab_search_src")
 
-        if st.button("Lancer la recherche", type="primary", disabled=not bool(search_query.strip()), key="btn_run_search"):
-            with handle_app_errors("recherche sémantique"):
-                src_filter = None if search_src == "Tous" else search_src.lower()
-                with st.spinner("Recherche sémantique en cours..."):
+        if st.button("Run Search", type="primary", disabled=not bool(search_query.strip()), key="btn_run_search"):
+            with handle_app_errors("semantic search"):
+                src_filter = None if search_src == "All" else search_src.lower()
+                with st.spinner("Searching semantic index..."):
                     query_vector = embed_query(search_query.strip())
                     results = chroma_search(
                         query_vector,
@@ -657,19 +643,19 @@ def main() -> None:
                     )
 
                 if not results:
-                    st.info("Aucun résultat trouvé pour cette requête.", icon=":material/info:")
+                    st.info("No results found for this query.", icon=":material/info:")
                 else:
-                    st.markdown(f"**{len(results)} passage(s) pertinent(s) trouvé(s) :**")
+                    st.markdown(f"**{len(results)} relevant passage(s) found:**")
                     for res in results:
                         doc_display = res.title if res.title else res.source
-                        expander_title = f"[{res.source_type.upper()}] {doc_display} — Score : {res.score:.2f} (Chunk #{res.chunk_index})"
+                        expander_title = f"[{res.source_type.upper()}] {doc_display} — Score: {res.score:.2f} (Chunk #{res.chunk_index})"
                         with st.expander(expander_title, expanded=False):
-                            st.markdown(f"**Source :** `{res.source}`")
+                            st.markdown(f"**Source:** `{res.source}`")
                             if res.author:
-                                st.markdown(f"**Auteur :** {res.author}")
-                            st.markdown(f"**Score de similarité :** `{res.score:.4f}` | **Distance :** `{res.distance:.4f}`")
+                                st.markdown(f"**Author:** {res.author}")
+                            st.markdown(f"**Similarity score:** `{res.score:.4f}` | **Distance:** `{res.distance:.4f}`")
                             st.text_area(
-                                "Contenu du passage",
+                                "Passage content",
                                 value=res.text,
                                 height=150,
                                 disabled=True,
@@ -677,44 +663,44 @@ def main() -> None:
                             )
 
     # ==========================================
-    # ONGLET 3 : QUESTION (RAG)
+    # TAB 3: ASK (RAG)
     # ==========================================
     with tab_ask:
-        st.subheader("Poser une question avec RAG")
-        st.caption("Génération d'une réponse sourcée strictement basée sur vos documents indexés.")
+        st.subheader("Ask a Question with RAG")
+        st.caption("Generate grounded answers strictly based on your indexed documents with citations.")
 
         rag_question = st.text_area(
-            "Votre question de recherche",
-            placeholder="Ex: Quels sont les résultats expérimentaux obtenus par les auteurs ?",
+            "Your research question",
+            placeholder="e.g. What experimental results were obtained by the authors?",
             key="tab_rag_question",
         )
         col_rk, col_rsrc = st.columns([1, 1])
         with col_rk:
-            rag_top_k = st.slider("Chunks de contexte (top-k)", min_value=1, max_value=12, value=MAX_CONTEXT_CHUNKS, key="tab_rag_top_k")
+            rag_top_k = st.slider("Context chunks (top-k)", min_value=1, max_value=12, value=MAX_CONTEXT_CHUNKS, key="tab_rag_top_k")
         with col_rsrc:
-            rag_src = st.selectbox("Filtrer par type", options=["Tous", "PDF", "Web"], key="tab_rag_src_filter")
+            rag_src = st.selectbox("Filter by type", options=["All", "PDF", "Web"], key="tab_rag_src_filter")
 
-        if st.button("Générer la réponse RAG", type="primary", disabled=not bool(rag_question.strip()), key="btn_run_rag"):
+        if st.button("Generate RAG Answer", type="primary", disabled=not bool(rag_question.strip()), key="btn_run_rag"):
             availability = st.session_state.get("backend_available")
             if backend is None:
                 st.error(
-                    "Le moteur de génération n'est pas configuré. Vérifiez la barre latérale.",
+                    "The generation engine is not configured. Please check the sidebar.",
                     icon=":material/cancel:",
                 )
             elif availability is None:
                 st.warning(
-                    "Veuillez d'abord vérifier la disponibilité du moteur dans la barre latérale (icône actualiser).",
+                    "Please check engine availability first in the sidebar (click the refresh icon).",
                     icon=":material/help:",
                 )
             elif not availability:
                 st.error(
-                    "Le moteur de génération est inaccessible. Vérifiez sa configuration dans la barre latérale.",
+                    "The generation engine is unreachable. Please check its configuration in the sidebar.",
                     icon=":material/cancel:",
                 )
             else:
-                with handle_app_errors("génération RAG"):
-                    src_filter = None if rag_src == "Tous" else rag_src.lower()
-                    with st.spinner(f"Recherche et génération avec {backend.model_name}..."):
+                with handle_app_errors("RAG generation"):
+                    src_filter = None if rag_src == "All" else rag_src.lower()
+                    with st.spinner(f"Searching and generating with {backend.model_name}..."):
                         query_vector = embed_query(rag_question.strip())
                         search_results = chroma_search(
                             query_vector,
@@ -728,115 +714,115 @@ def main() -> None:
                             backend=backend,
                         )
 
-                    st.markdown("### :material/chat: Réponse")
+                    st.markdown("### :material/chat: Answer")
                     st.markdown(rag_answer.answer)
 
                     if rag_answer.citations:
-                        st.markdown("### :material/format_quote: Sources citées")
+                        st.markdown("### :material/format_quote: Cited Sources")
                         for i, cit in enumerate(rag_answer.citations, start=1):
                             title = cit.title if cit.title else Path(cit.source).name if cit.source.endswith(".pdf") else cit.source
-                            st.markdown(f"**[{i}]** `{title}` — *Source : {cit.source}* (chunk #{cit.chunk_index})")
-                    elif "aucune information trouvée" not in rag_answer.answer.lower():
+                            st.markdown(f"**[{i}]** `{title}` — *Source: {cit.source}* (chunk #{cit.chunk_index})")
+                    elif "no information found" not in rag_answer.answer.lower() and "aucune information" not in rag_answer.answer.lower():
                         st.warning(
-                            "Le modèle n'a cité aucune source spécifique pour cette réponse.",
+                            "The model did not cite any specific sources for this answer.",
                             icon=":material/warning:",
                         )
 
     # ==========================================
-    # ONGLET 4 : RÉSUMÉ
+    # TAB 4: SUMMARY
     # ==========================================
     with tab_summarize:
-        st.subheader("Résumé structuré de document")
+        st.subheader("Structured Document Summary")
         summary_mode = st.radio(
-            "Origine du document",
-            options=["Document déjà indexé", "Nouveau fichier PDF (sans indexer)"],
+            "Document origin",
+            options=["Already indexed document", "New PDF file (without indexing)"],
             horizontal=True,
             key="tab_sum_mode",
         )
 
-        if summary_mode == "Document déjà indexé":
-            with handle_app_errors("chargement des documents indexés"):
+        if summary_mode == "Already indexed document":
+            with handle_app_errors("loading indexed documents"):
                 docs = list_documents(collection)
 
             if not docs:
-                st.info("Aucun document indexé pour le moment dans la base.", icon=":material/info:")
+                st.info("No documents indexed yet in the database.", icon=":material/info:")
             else:
                 doc_map = {
-                    f"{d.title or '(Sans titre)'} [{d.source_type.upper()}] ({d.document_id[:10]}...)": d.document_id
+                    f"{d.title or '(Untitled)'} [{d.source_type.upper()}] ({d.document_id[:10]}...)": d.document_id
                     for d in docs
                 }
                 selected_label = st.selectbox(
-                    "Sélectionnez le document à résumer",
+                    "Select document to summarize",
                     options=list(doc_map.keys()),
                     key="tab_sum_selected_doc",
                 )
                 selected_id = doc_map[selected_label]
 
-                if st.button("Générer le résumé structuré", type="primary", key="btn_sum_indexed"):
+                if st.button("Generate Structured Summary", type="primary", key="btn_sum_indexed"):
                     availability = st.session_state.get("backend_available")
                     if backend is None:
                         st.error(
-                            "Le moteur de génération n'est pas configuré. Vérifiez la barre latérale.",
+                            "The generation engine is not configured. Please check the sidebar.",
                             icon=":material/cancel:",
                         )
                     elif availability is None:
                         st.warning(
-                            "Veuillez d'abord vérifier la disponibilité du moteur dans la barre latérale (icône actualiser).",
+                            "Please check engine availability first in the sidebar (click the refresh icon).",
                             icon=":material/help:",
                         )
                     elif not availability:
                         st.error(
-                            "Le moteur de génération est inaccessible. Vérifiez sa configuration dans la barre latérale.",
+                            "The generation engine is unreachable. Please check its configuration in the sidebar.",
                             icon=":material/cancel:",
                         )
                     else:
-                        with handle_app_errors("génération du résumé"):
-                            with st.spinner(f"Récupération du document et génération avec {backend.model_name}..."):
+                        with handle_app_errors("summary generation"):
+                            with st.spinner(f"Retrieving document and generating summary with {backend.model_name}..."):
                                 full_text = get_document_full_text(selected_id, collection)
                                 if not full_text:
-                                    st.error(f"Texte introuvable pour le document '{selected_id}'.")
+                                    st.error(f"Text not found for document '{selected_id}'.")
                                 else:
                                     summary = summarize_document(full_text, backend=backend)
                                     _render_structured_summary(summary)
         else:
-            # Le mode "Nouveau fichier PDF" est désactivé en mode démo
+            # "New PDF file" mode is disabled in demo mode
             if _is_demo_mode():
                 st.info(
-                    "📦 Le résumé d'un nouveau PDF n'est pas disponible en mode démo. "
-                    "Utilisez les documents déjà indexés ci-dessus, ou installez NotaBene en local.",
+                    "📦 Summarizing a new PDF is not available in demo mode. "
+                    "Please select an already indexed document above, or install NotaBene locally.",
                     icon=":material/info:",
                 )
             else:
                 sum_pdf = st.file_uploader(
-                    "Sélectionner un fichier PDF à résumer",
+                    "Select a PDF file to summarize",
                     type=["pdf"],
                     key="tab_sum_pdf_uploader",
                 )
-                if st.button("Générer le résumé structuré", type="primary", disabled=sum_pdf is None, key="btn_sum_uploaded_pdf"):
+                if st.button("Generate Structured Summary", type="primary", disabled=sum_pdf is None, key="btn_sum_uploaded_pdf"):
                     availability = st.session_state.get("backend_available")
                     if backend is None:
                         st.error(
-                            "Le moteur de génération n'est pas configuré. Vérifiez la barre latérale.",
+                            "The generation engine is not configured. Please check the sidebar.",
                             icon=":material/cancel:",
                         )
                     elif availability is None:
                         st.warning(
-                            "Veuillez d'abord vérifier la disponibilité du moteur dans la barre latérale (icône actualiser).",
+                            "Please check engine availability first in the sidebar (click the refresh icon).",
                             icon=":material/help:",
                         )
                     elif not availability:
                         st.error(
-                            "Le moteur de génération est inaccessible. Vérifiez sa configuration dans la barre latérale.",
+                            "The generation engine is unreachable. Please check its configuration in the sidebar.",
                             icon=":material/cancel:",
                         )
                     else:
-                        with handle_app_errors("résumé PDF"):
+                        with handle_app_errors("PDF summary"):
                             if sum_pdf is not None:
                                 with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp_file:
                                     tmp_file.write(sum_pdf.getbuffer())
                                     temp_path = Path(tmp_file.name)
                                 try:
-                                    with st.spinner(f"Extraction et génération du résumé avec {backend.model_name}..."):
+                                    with st.spinner(f"Extracting and generating summary with {backend.model_name}..."):
                                         extracted = extract_pdf(temp_path)
                                         summary = summarize_document(extracted.full_text, backend=backend)
                                         _render_structured_summary(summary)
@@ -844,21 +830,21 @@ def main() -> None:
                                     temp_path.unlink(missing_ok=True)
 
     # ==========================================
-    # ONGLET 5 : BIBLIOTHÈQUE
+    # TAB 5: LIBRARY
     # ==========================================
     with tab_library:
-        st.subheader("Documents indexés dans NotaBene")
-        with handle_app_errors("liste des documents"):
+        st.subheader("Indexed Documents in NotaBene")
+        with handle_app_errors("listing documents"):
             documents = list_documents(collection)
 
         if not documents:
-            st.info("Aucun document indexé pour le moment. Utilisez l'onglet 'Ajouter' pour indexer vos premiers documents.", icon=":material/info:")
+            st.info("No documents indexed yet. Use the 'Add' tab to index your first documents.", icon=":material/info:")
         else:
-            st.markdown(f"Total : **{len(documents)}** document(s) indexé(s)")
+            st.markdown(f"Total: **{len(documents)}** indexed document(s)")
             table_data = [
                 {
                     "ID": d.document_id[:12] + "...",
-                    "Titre": d.title or "(Sans titre)",
+                    "Title": d.title or "(Untitled)",
                     "Type": d.source_type.upper(),
                     "Source": d.source,
                     "Chunks": d.chunk_count,
@@ -867,17 +853,17 @@ def main() -> None:
             ]
             st.dataframe(table_data, use_container_width=True)
 
-            # Section suppression : désactivée en mode démo
+            # Deletion section: disabled in demo mode
             if not _is_demo_mode():
                 st.divider()
-                st.subheader("Gestion et suppression de document")
+                st.subheader("Document Management & Deletion")
 
                 del_map = {
-                    f"{d.title or '(Sans titre)'} [{d.source_type.upper()}] ({d.document_id[:10]}...)": d.document_id
+                    f"{d.title or '(Untitled)'} [{d.source_type.upper()}] ({d.document_id[:10]}...)": d.document_id
                     for d in documents
                 }
                 selected_del_label = st.selectbox(
-                    "Sélectionner un document à supprimer",
+                    "Select a document to delete",
                     options=list(del_map.keys()),
                     key="tab_lib_del_select",
                 )
@@ -886,34 +872,35 @@ def main() -> None:
                 pending_id = st.session_state.get("pending_delete_id")
                 if pending_id == selected_del_id:
                     st.warning(
-                        f"Êtes-vous certain de vouloir supprimer définitivement le document `{selected_del_label}` ?",
+                        f"Are you sure you want to permanently delete document `{selected_del_label}`?",
                         icon=":material/warning:",
                     )
                     col_conf, col_canc = st.columns([1, 1])
                     with col_conf:
                         if st.button(
-                            "Confirmer la suppression définitive",
+                            "Confirm permanent deletion",
                             type="primary",
                             icon=":material/delete_forever:",
                             key="btn_confirm_delete",
                         ):
-                            with handle_app_errors("suppression de document"):
+                            with handle_app_errors("document deletion"):
                                 deleted_count = delete_document(selected_del_id, collection)
                                 st.session_state.pop("pending_delete_id", None)
                                 st.success(
-                                    f"Document supprimé avec succès ({deleted_count} chunk(s) retiré(s)).",
+                                    f"Document deleted successfully ({deleted_count} chunk(s) removed).",
                                     icon=":material/check_circle:",
                                 )
                                 st.rerun()
                     with col_canc:
-                        if st.button("Annuler", icon=":material/close:", key="btn_cancel_delete"):
+                        if st.button("Cancel", icon=":material/close:", key="btn_cancel_delete"):
                             st.session_state.pop("pending_delete_id", None)
                             st.rerun()
                 else:
-                    if st.button("Supprimer ce document", icon=":material/delete:", key="btn_trigger_delete"):
+                    if st.button("Delete this document", icon=":material/delete:", key="btn_trigger_delete"):
                         st.session_state["pending_delete_id"] = selected_del_id
                         st.rerun()
 
 
 if __name__ == "__main__":
     main()
+

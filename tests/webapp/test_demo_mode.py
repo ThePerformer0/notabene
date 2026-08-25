@@ -143,7 +143,7 @@ def test_demo_mode_hides_add_tab_content(
 
     # Le message explicatif corpus pré-indexé doit être présent
     all_info_text = " ".join(info.value for info in at.info)
-    assert "corpus pré-indexé" in all_info_text or "pré-indexé" in all_info_text, (
+    assert "pre-indexed" in all_info_text.lower() or "fixed" in all_info_text.lower(), (
         f"Mode démo : message corpus pré-indexé attendu dans st.info. Trouvé : {all_info_text!r}"
     )
 
@@ -324,6 +324,7 @@ def test_normal_mode_unaffected_by_demo_changes(
 
     # La bannière démo ne doit PAS être affichée
     all_info_text = " ".join(info.value for info in at.info)
-    assert "Démo publique" not in all_info_text, (
+    assert "public read-only demo" not in all_info_text.lower(), (
         "Mode normal : la bannière démo ne doit pas s'afficher."
     )
+

@@ -12,7 +12,7 @@
 ```
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Tests](https://img.shields.io/badge/tests-176%20passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/tests-177%20passing-brightgreen.svg)]()
 [![Coverage](https://img.shields.io/badge/coverage-89%25-brightgreen.svg)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://notabene-by-theperformer.streamlit.app/)
@@ -22,6 +22,8 @@
 [**English**] | [🇫🇷 Version Française](./README.fr.md)
 
 > 🎯 **Live Demo Available**: Try NotaBene instantly without installing anything at [**notabene-by-theperformer.streamlit.app**](https://notabene-by-theperformer.streamlit.app/) — pre-indexed on foundational RAG & NLP papers, powered by Google Gemini 2.5 Flash.
+> 
+> *Note: On Streamlit Community Cloud (free tier), the app may take 1–2 minutes to wake up from cold start on the first visit.*
 
 NotaBene turns your chaotic pile of research papers (PDFs) and web articles into a personal, searchable vector knowledge base. Ask questions with grounded source citations (RAG), generate structured academic summaries, and search by concept rather than just keywords — all running **100% locally and for free**, with an optional dual-backend to plug in your favorite cloud LLM when you need extra horsepower.
 
@@ -183,42 +185,6 @@ Get syntheses that cite exact chunk references and paper titles:
 Extract the 4 core pillars of any research paper in seconds:
 
 ![Structured Research Summary](img/Structured%20research%20summary.png)
-
----
-
-## 🚀 Public Demo Deployment (Streamlit Community Cloud)
-
-NotaBene can be deployed as a public, read-only demo on [Streamlit Community Cloud](https://share.streamlit.io) connected to Google Gemini's free OpenAI-compatible API endpoint.
-
-### 1. Generate a free Gemini API Key
-1. Go to [Google AI Studio](https://aistudio.google.com/app/apikey).
-2. Click **"Create API key"** and copy the key.
-
-### 2. Build the Demo Corpus
-From the project root in your local virtual environment:
-```bash
-python scripts/build_demo_corpus.py
-```
-This downloads and indexes 5 seminal papers from arXiv into `demo_data/chroma_db` (Lewis et al. RAG, Vaswani et al. Attention, GPT-3, LLaMA, LLaMA 2).
-
-### 3. Commit and Push the Demo Data
-```bash
-git add .gitignore demo_data/
-git commit -m "feat: add pre-indexed demo corpus"
-git push origin main
-```
-
-### 4. Deploy on Streamlit Cloud
-1. On [share.streamlit.io](https://share.streamlit.io), click **"New app"**.
-2. Select your repository `notabene`, branch `main`, and main file path `notabene/webapp/app.py`.
-3. In **Advanced Settings > Secrets**, configure:
-   ```toml
-   NOTABENE_API_KEY = "your-gemini-api-key"
-   NOTABENE_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-   NOTABENE_API_MODEL = "gemini-2.5-flash"
-   NOTABENE_DEMO_MODE = "1"
-   ```
-4. Click **"Deploy!"**.
 
 ---
 

@@ -128,14 +128,14 @@ def test_backend_status_not_checked_automatically_on_load(
     assert not at.exception
     # Ensure no network check occurred automatically during page load
     mock_backend.is_available.assert_not_called()
-    assert any("Statut non vérifié" in inf.value for inf in at.sidebar.info)
+    assert any("Status not checked" in inf.value for inf in at.sidebar.info)
 
     # Click the refresh button in the sidebar
     at.button(key="btn_refresh_backend_status").click().run()
 
     assert not at.exception
     mock_backend.is_available.assert_called_once()
-    assert any("Disponible" in s.value for s in at.sidebar.success)
+    assert any("Available" in s.value for s in at.sidebar.success)
 
 
 def test_sidebar_shows_ollama_status(
@@ -153,7 +153,7 @@ def test_sidebar_shows_ollama_status(
 
     assert not at.exception
     assert len(at.sidebar.success) > 0
-    assert "Disponible" in at.sidebar.success[0].value
+    assert "Available" in at.sidebar.success[0].value
 
     # Test unavailable Ollama
     mock_backend_down = MagicMock(spec=OllamaBackend)
@@ -166,7 +166,7 @@ def test_sidebar_shows_ollama_status(
 
     assert not at_down.exception
     assert len(at_down.sidebar.error) > 0
-    assert "Inaccessible" in at_down.sidebar.error[0].value
+    assert "Unavailable" in at_down.sidebar.error[0].value
 
 
 def test_backend_status_resets_on_config_change(
@@ -182,14 +182,14 @@ def test_backend_status_resets_on_config_change(
     at.button(key="btn_refresh_backend_status").click().run()
 
     assert at.session_state["backend_available"] is True
-    assert any("Disponible" in s.value for s in at.sidebar.success)
+    assert any("Available" in s.value for s in at.sidebar.success)
 
     # Change the model name
     at.sidebar.text_input(key="sidebar_ollama_model").input("mistral:7b").run()
 
     assert not at.exception
     assert at.session_state["backend_available"] is None
-    assert any("Statut non vérifié" in inf.value for inf in at.sidebar.info)
+    assert any("Status not checked" in inf.value for inf in at.sidebar.info)
 
 
 def test_add_pdf_tab_deduplication_skips_pipeline(
@@ -224,7 +224,7 @@ def test_add_pdf_tab_deduplication_skips_pipeline(
     mock_chunk.assert_not_called()
     mock_embed.assert_not_called()
     mock_store.assert_not_called()
-    assert any("déjà indexé" in w.value for w in at.warning)
+    assert any("already indexed" in w.value.lower() for w in at.warning)
 
 
 def test_search_tab_displays_results(
@@ -259,7 +259,7 @@ def test_search_tab_displays_results(
 
     assert not at.exception
     all_markdown = " ".join(m.value for m in at.markdown)
-    assert "passage(s) pertinent(s)" in all_markdown
+    assert "relevant passage(s)" in all_markdown.lower()
     assert "Ian Goodfellow" in all_markdown or any("Deep Learning Foundations" in exp.label for exp in at.expander)
 
 
@@ -276,7 +276,7 @@ def test_ask_tab_warns_when_backend_not_verified(
     at.button(key="btn_run_rag").click().run()
 
     assert not at.exception
-    assert any("vérifier la disponibilité" in w.value for w in at.warning)
+    assert any("check" in w.value.lower() and "availability" in w.value.lower() for w in at.warning)
 
 
 def test_ask_tab_shows_answer_and_citations(
@@ -297,7 +297,7 @@ def test_ask_tab_shows_answer_and_citations(
         )
     ]
     fake_answer = RAGAnswer(
-        answer="Les Transformers utilisent le mécanisme d'auto-attention [Source 1].",
+        answer="Transformers use the self-attention mechanism [Source 1].",
         citations=fake_citations,
         context_chunks_used=1,
         model_name="llama3.1:8b",
@@ -316,7 +316,7 @@ def test_ask_tab_shows_answer_and_citations(
 
     assert not at.exception
     all_markdown = " ".join(m.value for m in at.markdown)
-    assert "Les Transformers utilisent le mécanisme d'auto-attention" in all_markdown
+    assert "Transformers use the self-attention mechanism" in all_markdown
     assert "Transformer Architecture" in all_markdown
     assert "attention.pdf" in all_markdown
 
@@ -355,7 +355,7 @@ def test_library_tab_delete_requires_confirmation(
     assert not at.exception
     mock_delete.assert_not_called()
     assert at.session_state["pending_delete_id"] == "doc_to_delete_999"
-    assert any("supprimer définitivement" in w.value for w in at.warning)
+    assert any("permanently delete" in w.value.lower() for w in at.warning)
 
     # Second click confirms deletion
     at.button(key="btn_confirm_delete").click().run()
