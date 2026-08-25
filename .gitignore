@@ -215,11 +215,14 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Local ChromaDB and personal data directory
+# Local ChromaDB and personal data directory (rooted at repository root)
 # NOTE: demo_data/ is intentionally NOT ignored — it contains the pre-indexed
 # demo corpus that must be committed and deployed to Streamlit Community Cloud.
-data/
-chroma_db/
+/data/
+/chroma_db/
+!demo_data/
+!demo_data/**
 
 MVP.md
 ROADMAP.md
+
