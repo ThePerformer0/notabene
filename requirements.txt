@@ -1,0 +1,9 @@
+# Core dependencies (from pyproject.toml) — ollama excluded (cloud deployment)
+typer>=0.12
+pymupdf>=1.24
+trafilatura>=1.9
+chromadb>=0.5
+sentence-transformers>=3.0
+rich>=13.7
+openai>=1.0
+streamlit>=1.35

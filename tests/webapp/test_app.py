@@ -40,7 +40,7 @@ def bridge_app_namespace_to_imports(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gen_mod, "summarize_document", lambda *a, **k: app_mod.summarize_document(*a, **k))
 
     # Storage
-    monkeypatch.setattr(storage_mod, "get_chroma_client", lambda: MagicMock())
+    monkeypatch.setattr(storage_mod, "get_chroma_client", lambda *a, **k: MagicMock())
     monkeypatch.setattr(storage_mod, "list_documents", lambda *a, **k: app_mod.list_documents(*a, **k))
     monkeypatch.setattr(storage_mod, "delete_document", lambda *a, **k: app_mod.delete_document(*a, **k))
     monkeypatch.setattr(storage_mod, "search", lambda *a, **k: app_mod.chroma_search(*a, **k))
