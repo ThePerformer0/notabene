@@ -98,3 +98,20 @@ def test_ollama_backend_unexpected_exception_propagates(monkeypatch: pytest.Monk
         backend.chat(system_prompt="Système", user_prompt="Texte")
 
     assert "Fatal hardware interrupt" in str(exc_info.value)
+
+
+def test_ollama_backend_handles_missing_ollama_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify is_available and chat handle missing ollama library gracefully."""
+    import notabene.generation.ollama_backend as ob_mod
+
+    monkeypatch.setattr(ob_mod, "_OLLAMA_AVAILABLE", False)
+    monkeypatch.setattr(ob_mod, "ollama", None)
+
+    backend = OllamaBackend()
+    assert backend.is_available() is False
+
+    with pytest.raises(OllamaUnavailableError) as exc_info:
+        backend.chat(system_prompt="Système", user_prompt="Texte")
+
+    assert "ollama" in str(exc_info.value).lower()
+

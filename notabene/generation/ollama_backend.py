@@ -4,7 +4,21 @@ from dataclasses import dataclass
 import logging
 
 import httpx
-import ollama
+
+try:
+    import ollama
+    _OLLAMA_AVAILABLE = True
+    _OllamaResponseError: type[Exception] = ollama.ResponseError
+    _OllamaRequestError: type[Exception] = ollama.RequestError
+except ImportError:
+    ollama = None  # type: ignore[assignment]
+    _OLLAMA_AVAILABLE = False
+    # Classes sentinelles pour les blocs except si ollama n'est pas installé
+    class _OllamaResponseError(Exception):  # type: ignore[no-redef]
+        pass
+
+    class _OllamaRequestError(Exception):  # type: ignore[no-redef]
+        pass
 
 from notabene.generation.exceptions import (
     ModelNotFoundError,
@@ -38,14 +52,18 @@ class OllamaBackend:
         Returns:
             True if the Ollama server responds, False otherwise.
         """
+        if not _OLLAMA_AVAILABLE or ollama is None:
+            logger.debug("Ollama Python package is not installed.")
+            return False
+
         try:
             client = ollama.Client(host=self.host, timeout=min(self.timeout, 5.0))
             client.list()
             logger.debug("Ollama server at '%s' is reachable and active", self.host)
             return True
         except (
-            ollama.RequestError,
-            ollama.ResponseError,
+            _OllamaRequestError,
+            _OllamaResponseError,
             httpx.HTTPError,
             OSError,
             ConnectionError,
@@ -68,6 +86,13 @@ class OllamaBackend:
             ModelNotFoundError: If the requested model is not pulled in Ollama.
             OllamaUnavailableError: If Ollama is unreachable or returns a server error.
         """
+        if not _OLLAMA_AVAILABLE or ollama is None:
+            raise OllamaUnavailableError(
+                self.host,
+                "Le paquet Python 'ollama' n'est pas installé dans cet environnement. "
+                "Installez-le avec 'pip install ollama' pour utiliser le backend local.",
+            )
+
         logger.debug(
             "Sending chat request to Ollama model '%s' at '%s' (temperature=%.2f)",
             self.model_name,
@@ -84,13 +109,13 @@ class OllamaBackend:
                 ],
                 options={"temperature": temperature},
             )
-        except ollama.ResponseError as err:
+        except _OllamaResponseError as err:
             if getattr(err, "status_code", None) == 404 or "not found" in str(err).lower():
                 logger.warning("Model '%s' not found in Ollama: %s", self.model_name, err)
                 raise ModelNotFoundError(self.model_name, cause=err) from err
             logger.warning("Ollama response error for model '%s': %s", self.model_name, err)
             raise OllamaUnavailableError(self.host, f"Erreur de réponse Ollama : {err}", cause=err) from err
-        except (ollama.RequestError, httpx.HTTPError, OSError, ConnectionError) as err:
+        except (_OllamaRequestError, httpx.HTTPError, OSError, ConnectionError) as err:
             logger.warning("Failed to connect to Ollama server at '%s': %s", self.host, err)
             raise OllamaUnavailableError(
                 self.host, f"Impossible de contacter le serveur Ollama à {self.host} : {err}", cause=err
