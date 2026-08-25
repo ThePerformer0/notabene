@@ -4,8 +4,16 @@ from contextlib import contextmanager
 import logging
 import os
 from pathlib import Path
+import sys
 import tempfile
 from typing import Any, Generator
+
+# Assure que la racine du projet est présente dans sys.path, même lorsque l'app
+# est exécutée directement via `streamlit run notabene/webapp/app.py`
+# sur Streamlit Community Cloud sans installation en mode éditable.
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 import streamlit as st
 
