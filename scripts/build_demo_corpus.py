@@ -35,6 +35,7 @@ from notabene.ingestion import (
     PDFEmptyContentError,
     PDFEncryptedError,
 )
+from notabene.library import Library, LibraryError
 from notabene.processing import EmbeddingError
 from notabene.services import IngestionProgress, IngestionStep, ingest_pdf
 from notabene.storage import (
@@ -49,6 +50,9 @@ from notabene.storage import (
 
 DEMO_PERSIST_DIR: str = "demo_data/chroma_db"
 """Répertoire ChromaDB dédié à la démo — NE PAS mélanger avec data/chroma_db."""
+
+DEMO_LIBRARY_PATH: str = "demo_data/notabene.db"
+"""Bibliothèque SQLite de la démo (source de vérité du corpus)."""
 
 _REQUEST_TIMEOUT_S: float = 60.0
 """Timeout en secondes pour le téléchargement de chaque PDF arXiv."""
@@ -184,13 +188,15 @@ def _ingest_document(
     doc: DemoDocument,
     pdf_path: Path,
     collection: object,
+    library: Library,
 ) -> bool:
-    """Ingère un PDF téléchargé dans la collection ChromaDB de démo.
+    """Ingère un PDF téléchargé dans la bibliothèque et la collection ChromaDB de démo.
 
     Args:
         doc: Métadonnées du document arXiv.
         pdf_path: Chemin vers le PDF téléchargé.
         collection: Collection ChromaDB cible.
+        library: Bibliothèque SQLite de démo.
 
     Returns:
         ``True`` si l'ingestion a réussi (ou si le document était déjà indexé), ``False`` sinon.
@@ -199,6 +205,7 @@ def _ingest_document(
         result = ingest_pdf(
             pdf_path,
             collection,  # type: ignore[arg-type]
+            library,
             source=doc.abstract_url,
             default_title=doc.title,
             default_author=doc.authors,
@@ -212,6 +219,9 @@ def _ingest_document(
         return False
     except StorageError as err:
         logger.error("  ✗ Stockage ChromaDB échoué : %s", err)
+        return False
+    except LibraryError as err:
+        logger.error("  ✗ Enregistrement dans la bibliothèque échoué : %s", err)
         return False
 
     if result.already_indexed:
@@ -239,6 +249,7 @@ def main() -> None:
     logger.info("Initialisation de ChromaDB dans '%s'…", DEMO_PERSIST_DIR)
     client = get_chroma_client(DEMO_PERSIST_DIR)
     collection = get_or_create_collection(client)
+    library = Library(DEMO_LIBRARY_PATH)
 
     success_count = 0
     failure_count = 0
@@ -258,7 +269,7 @@ def main() -> None:
                 failure_count += 1
                 continue
 
-            ok = _ingest_document(doc, tmp_path, collection)
+            ok = _ingest_document(doc, tmp_path, collection, library)
             if ok:
                 success_count += 1
             else:

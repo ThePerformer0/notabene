@@ -17,11 +17,12 @@ from streamlit.testing.v1 import AppTest
 
 import notabene.generation as gen_mod
 import notabene.ingestion as ing_mod
+import notabene.library as library_mod
 import notabene.processing as proc_mod
 import notabene.services as services_mod
 import notabene.storage as storage_mod
 from notabene.generation import APIBackend, OllamaBackend
-from notabene.storage.chroma_store import IndexedDocumentSummary
+from notabene.library.store import Library
 import notabene.webapp.app as app_mod
 
 APP_PATH = str(Path(__file__).resolve().parent.parent.parent / "notabene" / "webapp" / "app.py")
@@ -53,10 +54,7 @@ def bridge_app_namespace_to_imports(monkeypatch: pytest.MonkeyPatch) -> None:
 
     # Storage
     monkeypatch.setattr(storage_mod, "get_chroma_client", lambda *a, **k: MagicMock())
-    monkeypatch.setattr(storage_mod, "list_documents", lambda *a, **k: app_mod.list_documents(*a, **k))
-    monkeypatch.setattr(storage_mod, "delete_document", lambda *a, **k: app_mod.delete_document(*a, **k))
     monkeypatch.setattr(storage_mod, "search", lambda *a, **k: app_mod.chroma_search(*a, **k))
-    monkeypatch.setattr(storage_mod, "get_document_full_text", lambda *a, **k: app_mod.get_document_full_text(*a, **k))
     monkeypatch.setattr(storage_mod, "get_or_create_collection", lambda client: app_mod.get_cached_collection())
 
     # Ingestion
@@ -68,6 +66,39 @@ def bridge_app_namespace_to_imports(monkeypatch: pytest.MonkeyPatch) -> None:
     # Services
     monkeypatch.setattr(services_mod, "ingest_pdf", lambda *a, **k: app_mod.ingest_pdf(*a, **k))
     monkeypatch.setattr(services_mod, "ingest_web", lambda *a, **k: app_mod.ingest_web(*a, **k))
+    monkeypatch.setattr(services_mod, "remove_document", lambda *a, **k: app_mod.remove_document(*a, **k))
+
+    # Library: every Library(...) opened by the app resolves to the test's library
+    monkeypatch.setattr(library_mod, "Library", lambda *a, **k: app_mod.get_cached_library())
+
+
+@pytest.fixture(autouse=True)
+def app_library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Library:
+    """A real, empty SQLite library in a temporary directory, used by the app under test."""
+    library = Library(tmp_path / "library.db")
+    monkeypatch.setattr("notabene.webapp.app.get_cached_library", lambda: library)
+    return library
+
+
+def _add_document(
+    library: Library,
+    document_id: str,
+    title: str,
+    source: str,
+    texts: list[str] | None = None,
+    chunk_count: int = 3,
+) -> None:
+    """Record a PDF document in the test library."""
+    library.save_document(
+        document_id=document_id,
+        source_type="pdf",
+        source=source,
+        title=title,
+        author=None,
+        texts=texts or ["page one text", "page two text"],
+        paginated=True,
+        chunk_count=chunk_count,
+    )
 
 
 @pytest.fixture
@@ -75,7 +106,6 @@ def mock_empty_storage(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     """Mock de la collection ChromaDB (vide) pour isoler les tests du disque."""
     mock_coll = MagicMock()
     monkeypatch.setattr("notabene.webapp.app.get_cached_collection", lambda: mock_coll)
-    monkeypatch.setattr("notabene.webapp.app.list_documents", lambda coll: [])
     return mock_coll
 
 
@@ -155,24 +185,14 @@ def test_demo_mode_hides_add_tab_content(
 def test_demo_mode_hides_delete_button(
     mock_empty_storage: MagicMock,
     mock_api_backend: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, app_library: Library,
 ) -> None:
     """En mode démo, aucun bouton de suppression ne doit apparaître dans Bibliothèque."""
     monkeypatch.setenv("NOTABENE_DEMO_MODE", "1")
     monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *a, **k: mock_api_backend)
     monkeypatch.setattr("notabene.webapp.app._configure_demo_backend", lambda: mock_api_backend)
 
-    fake_docs = [
-        IndexedDocumentSummary(
-            document_id="doc_demo_abc123",
-            source="https://arxiv.org/abs/2005.11401",
-            source_type="pdf",
-            title="RAG Paper",
-            author="Lewis et al.",
-            chunk_count=10,
-        )
-    ]
-    monkeypatch.setattr("notabene.webapp.app.list_documents", lambda coll: fake_docs)
+    _add_document(app_library, "doc_demo_abc123", "RAG Paper", "https://arxiv.org/abs/2005.11401", chunk_count=10)
 
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
 
@@ -277,7 +297,7 @@ def test_demo_mode_missing_secret_shows_clear_error(
 
 def test_normal_mode_unaffected_by_demo_changes(
     mock_empty_storage: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, app_library: Library,
 ) -> None:
     """Sans NOTABENE_DEMO_MODE, le comportement normal (Ollama, upload, delete) reste intact."""
     monkeypatch.delenv("NOTABENE_DEMO_MODE", raising=False)
@@ -287,17 +307,7 @@ def test_normal_mode_unaffected_by_demo_changes(
     mock_backend.is_available.return_value = True
     monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *a, **k: mock_backend)
 
-    fake_docs = [
-        IndexedDocumentSummary(
-            document_id="doc_normal_xyz",
-            source="local_paper.pdf",
-            source_type="pdf",
-            title="Local Research Paper",
-            author="Researcher",
-            chunk_count=8,
-        )
-    ]
-    monkeypatch.setattr("notabene.webapp.app.list_documents", lambda coll: fake_docs)
+    _add_document(app_library, "doc_normal_xyz", "Local Research Paper", "local_paper.pdf", chunk_count=8)
 
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
 
@@ -327,3 +337,31 @@ def test_normal_mode_unaffected_by_demo_changes(
         "Mode normal : la bannière démo ne doit pas s'afficher."
     )
 
+
+
+# ---------------------------------------------------------------------------
+# Bibliothèque SQLite ouverte selon le mode
+# ---------------------------------------------------------------------------
+
+# Captured at import time, before the autouse fixture replaces it for the app under test.
+_REAL_GET_CACHED_LIBRARY = app_mod.get_cached_library
+
+
+@pytest.mark.parametrize(
+    ("demo_env", "expected_args"),
+    [("1", ("demo_data/notabene.db",)), (None, ())],
+)
+def test_library_path_depends_on_demo_mode(
+    monkeypatch: pytest.MonkeyPatch, demo_env: str | None, expected_args: tuple[str, ...]
+) -> None:
+    """Le mode démo doit lire la bibliothèque commitée du corpus, pas la bibliothèque personnelle."""
+    if demo_env is None:
+        monkeypatch.delenv("NOTABENE_DEMO_MODE", raising=False)
+    else:
+        monkeypatch.setenv("NOTABENE_DEMO_MODE", demo_env)
+    opened = MagicMock()
+    monkeypatch.setattr(app_mod, "Library", opened)
+
+    _REAL_GET_CACHED_LIBRARY()
+
+    opened.assert_called_once_with(*expected_args)

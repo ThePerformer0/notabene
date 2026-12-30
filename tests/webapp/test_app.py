@@ -9,6 +9,7 @@ from streamlit.testing.v1 import AppTest
 
 import notabene.generation as gen_mod
 import notabene.ingestion as ing_mod
+import notabene.library as library_mod
 import notabene.processing as proc_mod
 import notabene.services as services_mod
 import notabene.storage as storage_mod
@@ -18,8 +19,9 @@ from notabene.generation import (
     RAGAnswer,
     StructuredSummary,
 )
-from notabene.services import IngestionResult
-from notabene.storage.chroma_store import IndexedDocumentSummary, SearchResult
+from notabene.services import IngestionResult, RemovalResult
+from notabene.storage.chroma_store import SearchResult
+from notabene.library.store import Library
 import notabene.webapp.app as app_mod
 
 APP_PATH = str(Path(__file__).resolve().parent.parent.parent / "notabene" / "webapp" / "app.py")
@@ -43,10 +45,7 @@ def bridge_app_namespace_to_imports(monkeypatch: pytest.MonkeyPatch) -> None:
 
     # Storage
     monkeypatch.setattr(storage_mod, "get_chroma_client", lambda *a, **k: MagicMock())
-    monkeypatch.setattr(storage_mod, "list_documents", lambda *a, **k: app_mod.list_documents(*a, **k))
-    monkeypatch.setattr(storage_mod, "delete_document", lambda *a, **k: app_mod.delete_document(*a, **k))
     monkeypatch.setattr(storage_mod, "search", lambda *a, **k: app_mod.chroma_search(*a, **k))
-    monkeypatch.setattr(storage_mod, "get_document_full_text", lambda *a, **k: app_mod.get_document_full_text(*a, **k))
     monkeypatch.setattr(storage_mod, "get_or_create_collection", lambda client: app_mod.get_cached_collection())
 
     # Ingestion
@@ -58,6 +57,39 @@ def bridge_app_namespace_to_imports(monkeypatch: pytest.MonkeyPatch) -> None:
     # Services
     monkeypatch.setattr(services_mod, "ingest_pdf", lambda *a, **k: app_mod.ingest_pdf(*a, **k))
     monkeypatch.setattr(services_mod, "ingest_web", lambda *a, **k: app_mod.ingest_web(*a, **k))
+    monkeypatch.setattr(services_mod, "remove_document", lambda *a, **k: app_mod.remove_document(*a, **k))
+
+    # Library: every Library(...) opened by the app resolves to the test's library
+    monkeypatch.setattr(library_mod, "Library", lambda *a, **k: app_mod.get_cached_library())
+
+
+@pytest.fixture(autouse=True)
+def app_library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Library:
+    """A real, empty SQLite library in a temporary directory, used by the app under test."""
+    library = Library(tmp_path / "library.db")
+    monkeypatch.setattr("notabene.webapp.app.get_cached_library", lambda: library)
+    return library
+
+
+def _add_document(
+    library: Library,
+    document_id: str,
+    title: str,
+    source: str,
+    texts: list[str] | None = None,
+    chunk_count: int = 3,
+) -> None:
+    """Record a PDF document in the test library."""
+    library.save_document(
+        document_id=document_id,
+        source_type="pdf",
+        source=source,
+        title=title,
+        author=None,
+        texts=texts or ["page one text", "page two text"],
+        paginated=True,
+        chunk_count=chunk_count,
+    )
 
 
 @pytest.fixture
@@ -65,7 +97,6 @@ def mock_empty_storage(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     """Fixture mocking the cached ChromaDB collection with an empty in-memory mock."""
     mock_coll = MagicMock()
     monkeypatch.setattr("notabene.webapp.app.get_cached_collection", lambda: mock_coll)
-    monkeypatch.setattr("notabene.webapp.app.list_documents", lambda coll: [])
     return mock_coll
 
 
@@ -437,7 +468,7 @@ def test_ask_tab_shows_answer_and_citations(
 
 
 def test_library_tab_delete_requires_confirmation(
-    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch, app_library: Library
 ) -> None:
     """Verify that deleting a document requires a 2-step confirmation before calling delete_document."""
     mock_backend = MagicMock(spec=OllamaBackend)
@@ -445,20 +476,10 @@ def test_library_tab_delete_requires_confirmation(
     mock_backend.is_available.return_value = True
     monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
 
-    fake_docs = [
-        IndexedDocumentSummary(
-            document_id="doc_to_delete_999",
-            source="old_paper.pdf",
-            source_type="pdf",
-            title="Old Research Paper",
-            author="John Doe",
-            chunk_count=5,
-        )
-    ]
-    monkeypatch.setattr("notabene.webapp.app.list_documents", lambda coll: fake_docs)
+    _add_document(app_library, "doc_to_delete_999", "Old Research Paper", "old_paper.pdf", chunk_count=5)
 
-    mock_delete = MagicMock(return_value=5)
-    monkeypatch.setattr("notabene.webapp.app.delete_document", mock_delete)
+    mock_delete = MagicMock(return_value=RemovalResult("doc_to_delete_999", was_recorded=True, chunk_count=5))
+    monkeypatch.setattr("notabene.webapp.app.remove_document", mock_delete)
 
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
 
@@ -475,12 +496,12 @@ def test_library_tab_delete_requires_confirmation(
     # Second click confirms deletion
     at.button(key="btn_confirm_delete").click().run()
     assert not at.exception
-    mock_delete.assert_called_once_with("doc_to_delete_999", mock_empty_storage)
+    mock_delete.assert_called_once_with("doc_to_delete_999", mock_empty_storage, app_library)
     assert "pending_delete_id" not in at.session_state
 
 
 def test_summarize_tab_indexed_document(
-    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch, app_library: Library
 ) -> None:
     """Verify that summarizing an indexed document retrieves full text and displays 4 structured sections."""
     mock_backend = MagicMock(spec=OllamaBackend)
@@ -488,16 +509,14 @@ def test_summarize_tab_indexed_document(
     mock_backend.is_available.return_value = True
     monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
 
-    fake_docs = [
-        IndexedDocumentSummary(
-            document_id="doc_sum_111",
-            source="paper_summary.pdf",
-            source_type="pdf",
-            title="Quantum Machine Learning",
-            author="Alice",
-            chunk_count=4,
-        )
-    ]
+    _add_document(
+        app_library,
+        "doc_sum_111",
+        "Quantum Machine Learning",
+        "paper_summary.pdf",
+        texts=["Full quantum", "text content"],
+        chunk_count=4,
+    )
     fake_summary = StructuredSummary(
         problem="Bruit sur les processeurs quantiques NISQ.",
         method="Circuits variationnels avec correction d'erreur.",
@@ -506,9 +525,13 @@ def test_summarize_tab_indexed_document(
         raw_response="Raw model response",
     )
 
-    monkeypatch.setattr("notabene.webapp.app.list_documents", lambda coll: fake_docs)
-    monkeypatch.setattr("notabene.webapp.app.get_document_full_text", lambda doc_id, coll: "Full quantum text content")
-    monkeypatch.setattr("notabene.webapp.app.summarize_document", lambda text, backend: fake_summary)
+    summarized_texts: list[str] = []
+
+    def fake_summarize(text: str, backend: object) -> StructuredSummary:
+        summarized_texts.append(text)
+        return fake_summary
+
+    monkeypatch.setattr("notabene.webapp.app.summarize_document", fake_summarize)
 
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
     # Verify backend availability first
@@ -521,3 +544,41 @@ def test_summarize_tab_indexed_document(
     assert any("Circuits variationnels" in info.value for info in at.info)
     assert any("Accélération quadratique" in s.value for s in at.success)
     assert any("Nombre limité de qubits" in w.value for w in at.warning)
+    # The full text comes from the library, pages joined exactly as they were chunked.
+    assert summarized_texts == ["Full quantum\n\ntext content"]
+
+
+def test_library_failure_is_shown_as_an_error_not_a_crash(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch, app_library: Library
+) -> None:
+    """A broken library database must produce a readable error in every tab that reads it."""
+    from notabene.library import LibraryAccessError
+
+    def broken_list() -> None:
+        raise LibraryAccessError("data/notabene.db", "database disk image is malformed")
+
+    monkeypatch.setattr(app_library, "list_documents", broken_list)
+    mock_backend = MagicMock(spec=OllamaBackend)
+    mock_backend.model_name = "llama3.1:8b"
+    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+
+    assert not at.exception
+    assert any("malformed" in e.value for e in at.error)
+
+
+def test_unopenable_library_shows_an_error_instead_of_crashing(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from notabene.library import LibraryAccessError
+
+    def unopenable() -> None:
+        raise LibraryAccessError("data/notabene.db", "schema version 2 is newer than supported version 1")
+
+    monkeypatch.setattr("notabene.webapp.app.get_cached_library", unopenable)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+
+    assert not at.exception
+    assert any("newer than supported" in e.value for e in at.error)

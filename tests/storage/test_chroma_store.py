@@ -10,14 +10,12 @@ from notabene.processing.chunking import TextChunk
 from notabene.processing.embeddings import EmbeddedChunk
 from notabene.storage.chroma_store import (
     DocumentMetadata,
-    IndexedDocumentSummary,
     SearchResult,
+    delete_chunks_from,
+    has_chunks,
     delete_document,
-    document_exists,
     get_chroma_client,
-    get_document_full_text,
     get_or_create_collection,
-    list_documents,
     search,
     store_embedded_chunks,
 )
@@ -69,6 +67,10 @@ def _create_sample_embedded_chunks(
     return chunks
 
 
+def _chunk_ids(document_id: str, collection: Collection) -> list[str]:
+    return collection.get(where={"document_id": document_id}, include=[])["ids"]
+
+
 def test_store_embedded_chunks_returns_count(chroma_collection: Collection) -> None:
     """Verify that store_embedded_chunks returns the stored chunk count and updates the collection."""
     meta = DocumentMetadata(
@@ -84,18 +86,6 @@ def test_store_embedded_chunks_returns_count(chroma_collection: Collection) -> N
 
     assert stored_count == 3
     assert chroma_collection.count() == 3
-
-
-def test_document_exists_true_after_store_false_before(chroma_collection: Collection) -> None:
-    """Verify document_exists returns False before ingestion and True after ingestion."""
-    doc_id = "doc-existence-test"
-    assert document_exists(doc_id, chroma_collection) is False
-
-    meta = DocumentMetadata(document_id=doc_id, source_type="web", source="https://example.com/post")
-    chunks = _create_sample_embedded_chunks(doc_id, count=2)
-    store_embedded_chunks(chunks, meta, chroma_collection)
-
-    assert document_exists(doc_id, chroma_collection) is True
 
 
 def test_store_is_upsert_not_duplicate(chroma_collection: Collection) -> None:
@@ -236,8 +226,8 @@ def test_delete_document_removes_only_its_chunks(chroma_collection: Collection) 
 
     assert deleted_count == 3
     assert chroma_collection.count() == 2
-    assert document_exists("doc-to-delete", chroma_collection) is False
-    assert document_exists("doc-to-keep", chroma_collection) is True
+    assert _chunk_ids("doc-to-delete", chroma_collection) == []
+    assert len(_chunk_ids("doc-to-keep", chroma_collection)) == 2
 
 
 def test_store_embedded_chunks_empty_list_raises(chroma_collection: Collection) -> None:
@@ -307,20 +297,6 @@ def test_delete_document_wraps_failure(
         delete_document("doc-del-fail", chroma_collection)
 
 
-def test_document_exists_wraps_failure_instead_of_swallowing(
-    chroma_collection: Collection, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify that document_exists raises CollectionAccessError instead of silently returning False."""
-
-    def failing_get(*args: object, **kwargs: object) -> None:
-        raise ValueError("Simulated ChromaDB get failure")
-
-    monkeypatch.setattr(chroma_collection, "get", failing_get)
-
-    with pytest.raises(CollectionAccessError):
-        document_exists("any-doc-id", chroma_collection)
-
-
 def test_get_chroma_client_wraps_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify that a PersistentClient initialization failure is wrapped in CollectionAccessError."""
     import chromadb
@@ -332,104 +308,6 @@ def test_get_chroma_client_wraps_failure(tmp_path: Path, monkeypatch: pytest.Mon
 
     with pytest.raises(CollectionAccessError):
         get_chroma_client(persist_directory=tmp_path / "unreachable_db")
-
-
-def test_list_documents_groups_by_document_id_with_correct_chunk_count(
-    chroma_collection: Collection,
-) -> None:
-    """Verify that list_documents groups records by document_id and accurately counts chunks."""
-    meta1 = DocumentMetadata(
-        document_id="doc-group-1",
-        source_type="pdf",
-        source="paper1.pdf",
-        title="First Paper",
-        author="Alice",
-    )
-    meta2 = DocumentMetadata(
-        document_id="doc-group-2",
-        source_type="web",
-        source="https://blog.com/post2",
-        title="Second Article",
-        author="Bob",
-    )
-
-    chunks1 = _create_sample_embedded_chunks("doc-group-1", count=4)
-    chunks2 = _create_sample_embedded_chunks("doc-group-2", count=2)
-
-    store_embedded_chunks(chunks1, meta1, chroma_collection)
-    store_embedded_chunks(chunks2, meta2, chroma_collection)
-
-    summaries = list_documents(chroma_collection)
-
-    assert len(summaries) == 2
-    by_id = {s.document_id: s for s in summaries}
-
-    assert "doc-group-1" in by_id
-    assert by_id["doc-group-1"].chunk_count == 4
-    assert by_id["doc-group-1"].source_type == "pdf"
-    assert by_id["doc-group-1"].title == "First Paper"
-    assert by_id["doc-group-1"].author == "Alice"
-
-    assert "doc-group-2" in by_id
-    assert by_id["doc-group-2"].chunk_count == 2
-    assert by_id["doc-group-2"].source_type == "web"
-    assert by_id["doc-group-2"].title == "Second Article"
-    assert by_id["doc-group-2"].author == "Bob"
-
-
-def test_list_documents_empty_collection_returns_empty_list(
-    chroma_collection: Collection,
-) -> None:
-    """Verify that list_documents on an empty collection returns an empty list."""
-    assert list_documents(chroma_collection) == []
-
-
-def test_get_document_full_text_concatenates_in_chunk_index_order(
-    chroma_collection: Collection,
-) -> None:
-    """Verify that get_document_full_text reconstructs text in ascending chunk_index order even if inserted out of order."""
-    meta = DocumentMetadata(
-        document_id="doc-ordered",
-        source_type="pdf",
-        source="ordered.pdf",
-        title="Ordered Document",
-    )
-
-    chunk0 = EmbeddedChunk(
-        chunk=TextChunk(index=0, text="First paragraph.", start_offset=0, end_offset=16, char_count=16),
-        embedding=[0.1] * 4,
-        model_name="test",
-        embedding_dim=4,
-    )
-    chunk1 = EmbeddedChunk(
-        chunk=TextChunk(index=1, text="Second paragraph.", start_offset=16, end_offset=33, char_count=17),
-        embedding=[0.2] * 4,
-        model_name="test",
-        embedding_dim=4,
-    )
-    chunk2 = EmbeddedChunk(
-        chunk=TextChunk(index=2, text="Third paragraph.", start_offset=33, end_offset=49, char_count=16),
-        embedding=[0.3] * 4,
-        model_name="test",
-        embedding_dim=4,
-    )
-
-    # Insert in deliberately scrambled order: 2, 0, 1
-    store_embedded_chunks([chunk2], meta, chroma_collection)
-    store_embedded_chunks([chunk0], meta, chroma_collection)
-    store_embedded_chunks([chunk1], meta, chroma_collection)
-
-    full_text = get_document_full_text("doc-ordered", chroma_collection)
-
-    expected = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph."
-    assert full_text == expected
-
-
-def test_get_document_full_text_unknown_id_returns_empty_string(
-    chroma_collection: Collection,
-) -> None:
-    """Verify that get_document_full_text returns an empty string when document_id is not indexed."""
-    assert get_document_full_text("nonexistent-doc-id", chroma_collection) == ""
 
 
 def _single_chunk(index: int, page_start: int | None, page_end: int | None, vector: list[float]) -> EmbeddedChunk:
@@ -475,3 +353,50 @@ def test_chunks_without_pages_are_stored_and_read_back_as_none(chroma_collection
 
     [result] = search([1.0, 0.0, 0.0, 0.0], chroma_collection, top_k=1)
     assert (result.page_start, result.page_end) == (None, None)
+
+
+def test_delete_chunks_from_removes_only_the_tail_of_one_document(chroma_collection: Collection) -> None:
+    for doc_id in ("doc-a", "doc-b"):
+        meta = DocumentMetadata(document_id=doc_id, source_type="pdf", source=f"{doc_id}.pdf")
+        store_embedded_chunks(_create_sample_embedded_chunks(doc_id, count=5), meta, chroma_collection)
+
+    assert delete_chunks_from("doc-a", 3, chroma_collection) == 2
+
+    assert sorted(_chunk_ids("doc-a", chroma_collection)) == ["doc-a:0", "doc-a:1", "doc-a:2"]
+    assert len(_chunk_ids("doc-b", chroma_collection)) == 5
+
+
+def test_delete_chunks_from_beyond_the_last_chunk_deletes_nothing(chroma_collection: Collection) -> None:
+    meta = DocumentMetadata(document_id="doc-a", source_type="pdf", source="a.pdf")
+    store_embedded_chunks(_create_sample_embedded_chunks("doc-a", count=3), meta, chroma_collection)
+
+    assert delete_chunks_from("doc-a", 3, chroma_collection) == 0
+    assert chroma_collection.count() == 3
+
+
+def test_delete_chunks_from_wraps_failure(chroma_collection: Collection, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing_get(*args: object, **kwargs: object) -> None:
+        raise ValueError("Simulated ChromaDB get failure")
+
+    monkeypatch.setattr(chroma_collection, "get", failing_get)
+
+    with pytest.raises(CollectionAccessError):
+        delete_chunks_from("doc-a", 0, chroma_collection)
+
+
+def test_has_chunks(chroma_collection: Collection) -> None:
+    meta = DocumentMetadata(document_id="doc-a", source_type="pdf", source="a.pdf")
+    store_embedded_chunks(_create_sample_embedded_chunks("doc-a", count=2), meta, chroma_collection)
+
+    assert has_chunks("doc-a", chroma_collection) is True
+    assert has_chunks("doc-b", chroma_collection) is False
+
+
+def test_has_chunks_wraps_failure(chroma_collection: Collection, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing_get(*args: object, **kwargs: object) -> None:
+        raise ValueError("Simulated ChromaDB get failure")
+
+    monkeypatch.setattr(chroma_collection, "get", failing_get)
+
+    with pytest.raises(CollectionAccessError):
+        has_chunks("doc-a", chroma_collection)

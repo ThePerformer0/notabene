@@ -48,14 +48,18 @@ Pendant la rédaction d'un mémoire de recherche (état de l'art sur l'analyse d
 ## Architecture
 
 ```
-┌─────────────┐     ┌──────────────┐     ┌─────────────────┐
-│  Ingestion  │ --> │  Traitement  │ --> │    Stockage      │
-│ PDF / Web   │     │ chunking,    │     │  vectoriel local │
-│             │     │ embeddings   │     │   (ChromaDB)     │
-└─────────────┘     └──────────────┘     └─────────────────┘
-                                                   │
-                     ┌──────────────┐              │
-                     │  Génération  │ <────────────┘
+┌─────────────┐     ┌──────────────┐     ┌────────────────────┐
+│  Ingestion  │ --> │  Traitement  │ --> │ Bibliothèque SQLite │  source de vérité :
+│ PDF / Web   │     │ chunking,    │     │ documents, pages    │  métadonnées + texte
+│             │     │ embeddings   │     └─────────┬──────────┘
+└─────────────┘     └──────────────┘               │ notab reindex
+                                                   v
+                                          ┌────────────────────┐
+                                          │ Index vectoriel     │  dérivé, reconstructible
+                                          │ (ChromaDB)          │
+                                          └─────────┬──────────┘
+                     ┌──────────────┐               │
+                     │  Génération  │ <─────────────┘
                      │  (Ollama ou  │
                      │  API externe)│
                      │ résumé, RAG  │
@@ -70,6 +74,8 @@ Pendant la rédaction d'un mémoire de recherche (état de l'art sur l'analyse d
 
 Chaque module (`ingestion`, `processing`, `storage`, `generation`) est indépendant, testé isolément (tests unitaires avec mocks) et testé en intégration (pipelines bout-en-bout). La couche `services` les assemble en traitements métier : l'import d'un document (déduplication → extraction → découpage → embeddings → stockage) est écrit une seule fois, dans `notabene/services/ingestion.py`, et signale sa progression par une fonction de rappel, sans jamais rien afficher lui-même. La CLI, l'interface web et le script de corpus de démo sont des couches de présentation fines au-dessus.
 
+Le stockage sépare **ce qui est précieux** de **ce qui se recalcule**. La bibliothèque SQLite (`notabene/library`) est la source de vérité : les métadonnées de chaque document et son texte extrait, page par page, dans un schéma versionné. ChromaDB n'est qu'un index vectoriel qui en dérive : `notab reindex` le reconstruit depuis la bibliothèque sans rien retélécharger ni réextraire, par exemple après un changement de taille de passage. Un import écrit d'abord l'index puis la bibliothèque, et retire les passages ajoutés si l'écriture dans la bibliothèque échoue : un document n'est donc jamais trouvable sans être enregistré.
+
 Le module `generation` repose sur une interface commune (`GenerationBackend`), avec deux implémentations interchangeables : `OllamaBackend` (local) et `APIBackend` (tout fournisseur compatible OpenAI — OpenAI, Groq, Mistral, DeepSeek, ou OpenRouter pour accéder à Claude/Gemini/autres via une seule clé).
 
 ## Stack technique
@@ -80,7 +86,8 @@ Le module `generation` repose sur une interface commune (`GenerationBackend`), a
 | Extraction web | trafilatura | Contenu principal nettoyé |
 | Chunking | Implémentation maison | Découpage paragraphe → phrase → fenêtre fixe |
 | Embeddings | sentence-transformers (`multilingual-e5-base`) | Vecteurs sémantiques normalisés |
-| Base vectorielle | ChromaDB | Stockage et recherche par similarité cosinus |
+| Bibliothèque de documents | SQLite (`sqlite3`, bibliothèque standard) | Source de vérité : métadonnées et texte des pages |
+| Base vectorielle | ChromaDB | Index reconstructible, similarité cosinus |
 | Génération LLM | Ollama (local) ou API compatible OpenAI | Résumé structuré, génération RAG |
 | CLI | Typer + Rich | Interface en ligne de commande |
 | Interface web | Streamlit | Interface graphique locale |
@@ -134,12 +141,17 @@ notab summarize chemin/vers/article.pdf --backend api --api-key sk-... --model g
 # Question-réponse sourcée sur l'ensemble des documents indexés
 notab ask "Quelles approches existent pour la détection de race conditions ?"
 
-# Lister les documents indexés
+# Lister les documents, avec leur nombre de pages et de passages
 notab list
 
-# Supprimer un document
+# Supprimer un document (l'identifiant raccourci affiché par `notab list` suffit)
 notab remove <document_id>
+
+# Reconstruire l'index vectoriel depuis la bibliothèque (sans retéléchargement ni réextraction)
+notab reindex
 ```
+
+> **Mise à jour depuis une version sans bibliothèque SQLite ?** Les documents indexés auparavant restent trouvables par la recherche, mais n'apparaissent dans la liste et les résumés qu'après un nouvel import (`notab add pdf <fichier>`) ; aucune commande ne les supprime.
 
 ## Utilisation — Interface web locale
 

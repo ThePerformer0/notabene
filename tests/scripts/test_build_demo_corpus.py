@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from notabene.ingestion.exceptions import PDFEncryptedError
+from notabene.library import LibraryAccessError
 from notabene.processing.exceptions import EmbeddingError
 from notabene.services import IngestionResult
 from notabene.storage.exceptions import StorageError
@@ -44,12 +45,13 @@ def test_ingest_document_forwards_arxiv_metadata(script: ModuleType, monkeypatch
     monkeypatch.setattr(script, "ingest_pdf", mock_ingest)
     doc = script.DemoDocument(arxiv_id="2005.11401", title="Retrieval-Augmented Generation", authors="Lewis et al.")
     collection = MagicMock()
+    library = MagicMock()
 
-    ok = script._ingest_document(doc, Path("/tmp/rag.pdf"), collection)
+    ok = script._ingest_document(doc, Path("/tmp/rag.pdf"), collection, library)
 
     assert ok is True
     args, kwargs = mock_ingest.call_args
-    assert args == (Path("/tmp/rag.pdf"), collection)
+    assert args == (Path("/tmp/rag.pdf"), collection, library)
     assert kwargs["source"] == doc.abstract_url
     assert kwargs["default_title"] == "Retrieval-Augmented Generation"
     assert kwargs["default_author"] == "Lewis et al."
@@ -62,7 +64,7 @@ def test_ingest_document_treats_already_indexed_as_success(
     monkeypatch.setattr(script, "ingest_pdf", MagicMock(return_value=_result(already_indexed=True)))
     doc = script.DemoDocument(arxiv_id="2005.11401", title="RAG", authors="Lewis et al.")
 
-    assert script._ingest_document(doc, Path("/tmp/rag.pdf"), MagicMock()) is True
+    assert script._ingest_document(doc, Path("/tmp/rag.pdf"), MagicMock(), MagicMock()) is True
 
 
 @pytest.mark.parametrize(
@@ -71,6 +73,7 @@ def test_ingest_document_treats_already_indexed_as_success(
         PDFEncryptedError("/tmp/rag.pdf"),
         EmbeddingError("model failure"),
         StorageError("disk full"),
+        LibraryAccessError("demo_data/notabene.db", "disk full"),
     ],
 )
 def test_ingest_document_returns_false_on_pipeline_errors(
@@ -79,4 +82,4 @@ def test_ingest_document_returns_false_on_pipeline_errors(
     monkeypatch.setattr(script, "ingest_pdf", MagicMock(side_effect=error))
     doc = script.DemoDocument(arxiv_id="2005.11401", title="RAG", authors="Lewis et al.")
 
-    assert script._ingest_document(doc, Path("/tmp/rag.pdf"), MagicMock()) is False
+    assert script._ingest_document(doc, Path("/tmp/rag.pdf"), MagicMock(), MagicMock()) is False

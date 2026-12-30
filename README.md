@@ -55,14 +55,18 @@ I didn't want to upload sensitive research drafts to paid proprietary cloud tool
 ## 🏗️ Architecture
 
 ```text
-┌─────────────┐     ┌──────────────┐     ┌─────────────────┐
-│  Ingestion  │ --> │  Processing  │ --> │ Local Vector DB  │
-│  PDF / Web  │     │ chunking,    │     │   (ChromaDB)    │
-│             │     │ embeddings   │     │                 │
-└─────────────┘     └──────────────┘     └─────────────────┘
-                                                   │
-                     ┌──────────────┐              │
-                     │  Generation  │ <────────────┘
+┌─────────────┐     ┌──────────────┐     ┌──────────────────┐
+│  Ingestion  │ --> │  Processing  │ --> │  Library (SQLite) │  source of truth:
+│  PDF / Web  │     │ chunking,    │     │  documents, pages │  metadata + text
+│             │     │ embeddings   │     └────────┬─────────┘
+└─────────────┘     └──────────────┘              │ notab reindex
+                                                  v
+                                         ┌──────────────────┐
+                                         │ Vector index      │  derived, rebuildable
+                                         │ (ChromaDB)        │
+                                         └────────┬─────────┘
+                     ┌──────────────┐             │
+                     │  Generation  │ <───────────┘
                      │ (Ollama or   │
                      │ external API)│
                      │ summary, RAG │
@@ -77,6 +81,8 @@ I didn't want to upload sensitive research drafts to paid proprietary cloud tool
 
 Each module (`ingestion`, `processing`, `storage`, `generation`) is completely decoupled, heavily tested in isolation with mocks, and verified end-to-end through integration pipelines. The `services` layer composes them into business workflows: document ingestion (deduplication → extraction → chunking → embedding → storage) is written once in `notabene/services/ingestion.py` and reports progress through a callback, so it never prints anything itself. The CLI, the Web App and the demo-corpus script are thin presentation layers on top of it.
 
+Storage is split between **what is precious** and **what can be recomputed**. The SQLite library (`notabene/library`) is the source of truth: each document's metadata and its extracted text, page by page, in a versioned schema. ChromaDB is only a vector index derived from it: `notab reindex` rebuilds it from the library without re-downloading or re-extracting anything, for instance after changing the chunk size. An import writes the index first and the library second, and removes the new chunks if the library write fails, so a document is never searchable without being recorded.
+
 ---
 
 ## 🛠️ Tech Stack
@@ -87,7 +93,8 @@ Each module (`ingestion`, `processing`, `storage`, `generation`) is completely d
 | **Web Extraction** | Trafilatura | Boilerplate removal & main article extraction |
 | **Chunking** | Custom implementation | Paragraph → sentence → sliding-window splitting |
 | **Embeddings** | `sentence-transformers` (`multilingual-e5-base`) | Normalized dense semantic vectors (768d) |
-| **Vector Database** | ChromaDB | Cosine-similarity vector storage & retrieval |
+| **Document Library** | SQLite (`sqlite3`, standard library) | Source of truth: metadata and page texts |
+| **Vector Database** | ChromaDB | Rebuildable cosine-similarity index |
 | **LLM Generation** | Ollama (local) or OpenAI-compatible API | Structured synthesis, grounded RAG |
 | **Terminal CLI** | Typer + Rich | Colorized terminal UI with tables & panels |
 | **Web Interface** | Streamlit | Responsive tabbed interface with Material symbols |
@@ -157,12 +164,17 @@ notab summarize path/to/paper.pdf --backend api --model gpt-4o-mini
 # Grounded Q&A (RAG) with strict citations
 notab ask "What are the key differences between dynamic and static analysis in this paper?"
 
-# List all indexed documents & chunk counts
+# List all documents with their page and chunk counts
 notab list
 
-# Remove a document from the vector store
+# Remove a document (the shortened id shown by `notab list` works)
 notab remove <document_id>
+
+# Rebuild the vector index from the library (no re-download, no re-extraction)
+notab reindex
 ```
+
+> **Upgrading from a version without the SQLite library?** Documents indexed before it remain searchable but are not listed or summarizable until you import them again (`notab add pdf <file>`); no command deletes them.
 
 ---
 

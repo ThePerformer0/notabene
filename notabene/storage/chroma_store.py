@@ -73,27 +73,6 @@ class SearchResult:
     page_end: int | None = None
 
 
-@dataclass(frozen=True)
-class IndexedDocumentSummary:
-    """Summary of an indexed document in the vector store.
-
-    Attributes:
-        document_id: Unique document identifier hash.
-        source_type: Document origin type ('pdf' or 'web').
-        source: File path or URL of the origin document.
-        title: Document title or None.
-        author: Document author or None.
-        chunk_count: Total number of indexed chunks belonging to this document.
-    """
-
-    document_id: str
-    source_type: str
-    source: str
-    title: str | None
-    author: str | None
-    chunk_count: int
-
-
 def _optional_int(value: Any) -> int | None:
     """Convert an optional metadata value to int, keeping None for missing keys."""
     return None if value is None else int(value)
@@ -152,32 +131,6 @@ def get_or_create_collection(
 
     logger.debug("Obtained collection '%s' with cosine distance space", collection_name)
     return collection
-
-
-def document_exists(document_id: str, collection: Collection) -> bool:
-    """Check if any chunks belonging to document_id are already indexed in the collection.
-
-    Args:
-        document_id: Unique document identifier hash to query.
-        collection: Target ChromaDB collection.
-
-    Returns:
-        True if at least one chunk for document_id exists in storage, False otherwise.
-
-    Raises:
-        CollectionAccessError: If the existence check query fails.
-    """
-    try:
-        results = collection.get(where={"document_id": document_id}, limit=1)
-    except (OSError, ValueError, chromadb.errors.ChromaError) as err:
-        logger.warning("Failed to check document existence for '%s': %s", document_id, err)
-        raise CollectionAccessError(
-            collection.name, f"Failed to check document existence: {err}", cause=err
-        ) from err
-
-    found = len(results.get("ids", [])) > 0
-    logger.debug("Document existence check for '%s': %s", document_id, found)
-    return found
 
 
 def store_embedded_chunks(
@@ -355,119 +308,45 @@ def delete_document(document_id: str, collection: Collection) -> int:
         raise CollectionAccessError(collection.name, f"Failed to delete document: {err}", cause=err) from err
 
 
-def list_documents(collection: Collection) -> list[IndexedDocumentSummary]:
-    """List all distinct indexed documents with their chunk count and metadata.
+def has_chunks(document_id: str, collection: Collection) -> bool:
+    """Return True if the collection holds at least one chunk of the document.
 
-    Fetches all metadata entries in a single request and aggregates them by document_id in Python.
+    Raises:
+        CollectionAccessError: If the collection cannot be read.
+    """
+    try:
+        found = collection.get(where={"document_id": document_id}, limit=1, include=[])["ids"]
+    except (OSError, ValueError, chromadb.errors.ChromaError) as err:
+        logger.warning("Failed to look up chunks of '%s': %s", document_id, err)
+        raise CollectionAccessError(collection.name, f"Failed to look up document chunks: {err}", cause=err) from err
+    return bool(found)
+
+
+def delete_chunks_from(document_id: str, first_index: int, collection: Collection) -> int:
+    """Delete a document's chunks whose index is ``first_index`` or higher.
+
+    After a document is re-chunked into fewer chunks, the upsert overwrites
+    chunks ``0 .. n-1`` and this removes the leftovers ``n ..`` of the old run.
 
     Args:
+        document_id: Identifier of the document.
+        first_index: Smallest chunk index to delete.
         collection: Target ChromaDB collection.
 
     Returns:
-        List of IndexedDocumentSummary instances.
+        Number of chunks deleted.
 
     Raises:
-        CollectionAccessError: If accessing the collection fails.
+        CollectionAccessError: If the collection cannot be read or written.
     """
-    total_chunks = collection.count()
-    if total_chunks == 0:
-        logger.debug("list_documents called on empty collection '%s'", collection.name)
-        return []
-
+    where = {"$and": [{"document_id": document_id}, {"chunk_index": {"$gte": first_index}}]}
     try:
-        data = collection.get(include=["metadatas"])
+        ids = collection.get(where=where, include=[])["ids"]
+        if ids:
+            collection.delete(ids=ids)
     except (OSError, ValueError, chromadb.errors.ChromaError) as err:
-        logger.warning("Failed to retrieve document metadata from collection '%s': %s", collection.name, err)
-        raise CollectionAccessError(
-            collection.name, f"Failed to list documents: {err}", cause=err
-        ) from err
+        logger.warning("Failed to delete stale chunks of '%s': %s", document_id, err)
+        raise CollectionAccessError(collection.name, f"Failed to delete stale chunks: {err}", cause=err) from err
 
-    metadatas = data.get("metadatas", []) or []
-    grouped: dict[str, dict[str, Any]] = {}
-
-    for meta in metadatas:
-        if not meta:
-            continue
-        doc_id = str(meta.get("document_id", ""))
-        if not doc_id:
-            continue
-
-        if doc_id not in grouped:
-            raw_title = meta.get("title")
-            raw_author = meta.get("author")
-            title = str(raw_title).strip() if raw_title and str(raw_title).strip() else None
-            author = str(raw_author).strip() if raw_author and str(raw_author).strip() else None
-
-            grouped[doc_id] = {
-                "document_id": doc_id,
-                "source_type": str(meta.get("source_type", "")),
-                "source": str(meta.get("source", "")),
-                "title": title,
-                "author": author,
-                "chunk_count": 0,
-            }
-        grouped[doc_id]["chunk_count"] += 1
-
-    summaries = [
-        IndexedDocumentSummary(
-            document_id=info["document_id"],
-            source_type=info["source_type"],
-            source=info["source"],
-            title=info["title"],
-            author=info["author"],
-            chunk_count=info["chunk_count"],
-        )
-        for info in grouped.values()
-    ]
-
-    logger.debug("list_documents found %d distinct documents in collection '%s'", len(summaries), collection.name)
-    return summaries
-
-
-def get_document_full_text(document_id: str, collection: Collection) -> str:
-    """Retrieve and reconstruct the full text of an indexed document by concatenating its chunks in order.
-
-    Args:
-        document_id: Unique document identifier hash to fetch.
-        collection: Target ChromaDB collection.
-
-    Returns:
-        Reconstructed document text or empty string if document_id is not found.
-
-    Raises:
-        CollectionAccessError: If querying the collection fails.
-    """
-    try:
-        results = collection.get(
-            where={"document_id": document_id},
-            include=["documents", "metadatas"],
-        )
-    except (OSError, ValueError, chromadb.errors.ChromaError) as err:
-        logger.warning("Failed to fetch full text for document '%s': %s", document_id, err)
-        raise CollectionAccessError(
-            collection.name, f"Failed to retrieve document full text: {err}", cause=err
-        ) from err
-
-    docs = results.get("documents", []) or []
-    metas = results.get("metadatas", []) or []
-
-    if not docs:
-        logger.debug("No chunks found for document_id '%s'", document_id)
-        return ""
-
-    indexed_chunks: list[tuple[int, str]] = []
-    for doc, meta in zip(docs, metas):
-        chunk_idx = int(meta.get("chunk_index", 0)) if meta else 0
-        indexed_chunks.append((chunk_idx, str(doc)))
-
-    # Sort strictly by chunk_index to ensure deterministic ordering
-    indexed_chunks.sort(key=lambda item: item[0])
-    full_text = "\n\n".join(chunk_text for _, chunk_text in indexed_chunks)
-
-    logger.debug(
-        "Reconstructed %d chunks for document_id '%s' (%d characters)",
-        len(indexed_chunks),
-        document_id,
-        len(full_text),
-    )
-    return full_text
+    logger.debug("Deleted %d stale chunk(s) of document '%s'", len(ids), document_id)
+    return len(ids)

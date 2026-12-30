@@ -51,20 +51,21 @@ from notabene.storage import (
     CollectionAccessError,
     EmptyBatchError,
     StorageError,
-    delete_document,
     get_chroma_client,
-    get_document_full_text,
     get_or_create_collection,
-    list_documents,
     search as chroma_search,
 )
+from notabene.library import Library, LibraryDocument, LibraryError
 from notabene.services import (
     IngestionProgress,
     IngestionResult,
     IngestionStep,
     ProgressCallback,
+    ReindexProgress,
     ingest_pdf,
     ingest_web,
+    reindex_library,
+    remove_document,
 )
 
 logger = logging.getLogger("notabene.cli")
@@ -84,6 +85,7 @@ app.add_typer(add_app, name="add")
 
 _client = None
 _collection = None
+_library: Library | None = None
 
 
 def _get_collection() -> Any:
@@ -93,6 +95,34 @@ def _get_collection() -> Any:
         _client = get_chroma_client()
         _collection = get_or_create_collection(_client)
     return _collection
+
+
+def _get_library() -> Library:
+    """Lazily open and return the SQLite document library."""
+    global _library
+    if _library is None:
+        _library = Library()
+    return _library
+
+
+MIN_ID_PREFIX_LENGTH: int = 12
+"""Shortest identifier prefix accepted: the length `notab list` displays.
+
+A shorter prefix (a typo, a single character) could silently match, and then
+delete, an unintended document, so it matches nothing. Real identifiers are
+64-character hashes; `notab remove` still tries the text as-is on the index,
+for documents indexed before the library existed.
+"""
+
+
+def _resolve_document(id_or_prefix: str) -> LibraryDocument | None:
+    """Find a library document from its full or shortened identifier (as `notab list` shows it)."""
+    library = _get_library()
+    candidate = id_or_prefix.strip().removesuffix("...")
+    if len(candidate) < MIN_ID_PREFIX_LENGTH:
+        return None
+    document_id = library.resolve_document_id(candidate)
+    return library.get_document(document_id) if document_id is not None else None
 
 
 P = ParamSpec("P")
@@ -132,6 +162,7 @@ def handle_cli_errors(func: Callable[P, R]) -> Callable[P, R]:
             APIAuthenticationError,
             APIRequestError,
             APIRateLimitError,
+            LibraryError,
         ) as err:
             console.print(f"[red]Erreur :[/red] {err}")
             raise typer.Exit(code=1) from err
@@ -203,7 +234,9 @@ def add_pdf(
     collection = _get_collection()
 
     with console.status("[cyan]Préparation...[/cyan]") as status:
-        result = ingest_pdf(path, collection, force=force, on_progress=_ingestion_status_updater(status))
+        result = ingest_pdf(
+            path, collection, _get_library(), force=force, on_progress=_ingestion_status_updater(status)
+        )
 
     _print_ingestion_result(result, "Document PDF indexé", path.name)
 
@@ -218,7 +251,9 @@ def add_web(
     collection = _get_collection()
 
     with console.status("[cyan]Préparation...[/cyan]") as status:
-        result = ingest_web(url, collection, force=force, on_progress=_ingestion_status_updater(status))
+        result = ingest_web(
+            url, collection, _get_library(), force=force, on_progress=_ingestion_status_updater(status)
+        )
 
     _print_ingestion_result(result, "Page web indexée", result.source)
 
@@ -276,17 +311,20 @@ def search_documents(
 
 @app.command(name="remove")
 @handle_cli_errors
-def remove_document(
-    document_id: str = typer.Argument(..., help="Unique document identifier hash to remove."),
+def remove_doc(
+    document_id: str = typer.Argument(..., help="Document identifier, full or shortened as shown by `notab list`."),
 ) -> None:
-    """Delete an indexed document and all its chunks from the vector database."""
-    collection = _get_collection()
+    """Delete a document from the library and all its chunks from the vector index."""
+    document = _resolve_document(document_id)
+    # A document indexed before the library existed is only known to the index: try its raw id.
+    target_id = document.document_id if document is not None else document_id
 
-    with console.status(f"[cyan]Suppression du document {document_id}...[/cyan]"):
-        deleted_count = delete_document(document_id, collection)
+    with console.status(f"[cyan]Suppression du document {target_id[:12]}...[/cyan]"):
+        removal = remove_document(target_id, _get_collection(), _get_library())
 
-    if deleted_count > 0:
-        console.print(f"[green]✓[/green] {deleted_count} chunk(s) supprimé(s) pour le document '{document_id}'.")
+    if removal.found:
+        label = document.title if document is not None and document.title else f"{target_id[:12]}..."
+        console.print(f"[green]✓[/green] Document '{label}' supprimé ({removal.chunk_count} chunk(s) retiré(s) de l'index).")
     else:
         console.print(f"[yellow]Information :[/yellow] Aucun document trouvé avec l'identifiant '{document_id}'.")
 
@@ -294,11 +332,8 @@ def remove_document(
 @app.command(name="list")
 @handle_cli_errors
 def list_indexed_documents() -> None:
-    """List all distinct documents indexed in the vector database."""
-    collection = _get_collection()
-
-    with console.status("[cyan]Récupération des documents indexés...[/cyan]"):
-        documents = list_documents(collection)
+    """List all documents recorded in the library."""
+    documents = _get_library().list_documents()
 
     if not documents:
         console.print("[yellow]Aucun document indexé pour le moment.[/yellow]")
@@ -306,9 +341,10 @@ def list_indexed_documents() -> None:
 
     table = Table(title="Documents indexés dans NotaBene", show_lines=True)
     table.add_column("ID", style="dim", no_wrap=True)
-    table.add_column("Titre", style="bold green", max_width=35)
+    table.add_column("Titre", style="bold green", ratio=3)
     table.add_column("Type", justify="center", style="magenta", no_wrap=True)
-    table.add_column("Source", style="blue", max_width=40)
+    table.add_column("Source", style="blue", ratio=2, overflow="fold")
+    table.add_column("Pages", justify="center", style="cyan", no_wrap=True)
     table.add_column("Chunks", justify="center", style="cyan", no_wrap=True)
 
     for doc in documents:
@@ -319,10 +355,29 @@ def list_indexed_documents() -> None:
             display_title,
             doc.source_type.upper(),
             doc.source,
+            str(doc.page_count) if doc.page_count is not None else "—",
             str(doc.chunk_count),
         )
 
     console.print(table)
+
+
+@app.command(name="reindex")
+@handle_cli_errors
+def reindex() -> None:
+    """Rebuild the vector index of every library document, without re-downloading anything."""
+    with console.status("[cyan]Préparation de la réindexation...[/cyan]") as status:
+
+        def show(progress: ReindexProgress) -> None:
+            title = progress.document.title or progress.document.source
+            status.update(f"[cyan]Réindexation {progress.position}/{progress.total} : {title}[/cyan]")
+
+        result = reindex_library(_get_library(), _get_collection(), on_progress=show)
+
+    console.print(
+        f"[green]✓[/green] Index reconstruit : {result.document_count} document(s), "
+        f"{result.chunk_count} chunk(s), {result.removed_chunk_count} chunk(s) obsolète(s) retiré(s)."
+    )
 
 
 @app.command(name="summarize")
@@ -355,17 +410,17 @@ def summarize_doc(
             text_to_summarize = extracted.full_text
             display_title = extracted.title or target_path.name
     else:
-        collection = _get_collection()
-        with console.status(f"[cyan]Récupération du document indexé '{target}'...[/cyan]"):
-            text_to_summarize = get_document_full_text(target, collection)
+        document = _resolve_document(target)
+        full_text = _get_library().get_full_text(document.document_id) if document is not None else None
 
-        if not text_to_summarize:
+        if document is None or not full_text:
             console.print(
                 f"[red]Erreur :[/red] Aucun document trouvé avec cet identifiant ou ce chemin : '{target}'."
             )
             raise typer.Exit(code=1)
 
-        display_title = f"Document ID: {target[:12]}..." if len(target) > 12 else f"Document ID: {target}"
+        text_to_summarize = full_text
+        display_title = document.title or f"Document ID: {document.document_id[:12]}..."
 
     with console.status(f"[cyan]Génération du résumé structuré avec {gen_backend.model_name}...[/cyan]"):
         summary = summarize_document(text_to_summarize, backend=gen_backend)

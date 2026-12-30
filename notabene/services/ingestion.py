@@ -4,11 +4,17 @@ The CLI, the Streamlit web app and the demo-corpus script all index documents
 through this module, so the pipeline (deduplication -> extraction -> chunking ->
 embedding -> storage) is written exactly once.
 
+Each document is written to two stores: the SQLite library (source of truth:
+metadata and extracted text) and the ChromaDB vector index (derived from it).
+The index is written first; if the library write then fails, the chunks just
+added are removed again, so a document is never searchable without being
+recorded.
+
 The service never prints anything: it reports progress through an optional
 callback and returns an :class:`IngestionResult`, leaving all wording (and its
 language) to the calling interface. Domain exceptions raised by the underlying
 modules (``PDFIngestionError``, ``WebIngestionError``, ``EmbeddingError``,
-``StorageError``...) propagate unchanged to the caller.
+``StorageError``, ``LibraryError``...) propagate unchanged to the caller.
 """
 
 from collections.abc import Callable
@@ -20,8 +26,10 @@ from pathlib import Path
 from chromadb.api.models.Collection import Collection
 
 from notabene.ingestion import compute_file_hash, extract_pdf, extract_web_page
+from notabene.library import Library, LibraryError
 from notabene.processing import assign_pages, chunk_text, embed_chunks
-from notabene.storage import DocumentMetadata, document_exists, store_embedded_chunks
+from notabene.processing.page_mapping import PAGE_SEPARATOR
+from notabene.storage import DocumentMetadata, StorageError, delete_document, has_chunks, store_embedded_chunks
 
 logger = logging.getLogger("notabene.services.ingestion")
 
@@ -33,7 +41,7 @@ class IngestionStep(str, Enum):
     EXTRACTING = "extracting"
     CHUNKING = "chunking"
     EMBEDDING = "embedding"
-    STORING = "storing"
+    STORING = "storing"  # vector index, then library
 
 
 @dataclass(frozen=True)
@@ -112,9 +120,60 @@ def _index_text(
     return store_embedded_chunks(embedded_chunks, metadata, collection)
 
 
+def _index_and_record(
+    metadata: DocumentMetadata,
+    texts: list[str],
+    paginated: bool,
+    collection: Collection,
+    library: Library,
+    on_progress: ProgressCallback | None,
+) -> int:
+    """Index a document in the vector store, then record it in the library.
+
+    Args:
+        metadata: Provenance metadata of the document.
+        texts: Page texts when ``paginated``, otherwise the single document text.
+        paginated: Whether ``texts`` are pages.
+        collection: Target ChromaDB collection.
+        library: Document library (source of truth).
+        on_progress: Optional progress callback.
+
+    Returns:
+        Number of chunks stored.
+    """
+    # Chunks already present (a re-import, or a document indexed before the
+    # library existed) must survive a failed library write: only chunks this
+    # call created from nothing are removed again.
+    existed_before = library.has_document(metadata.document_id) or has_chunks(metadata.document_id, collection)
+    text = PAGE_SEPARATOR.join(texts)
+    stored_count = _index_text(
+        text, metadata, collection, on_progress, page_texts=texts if paginated else None
+    )
+    try:
+        library.save_document(
+            document_id=metadata.document_id,
+            source_type=metadata.source_type,
+            source=metadata.source,
+            title=metadata.title,
+            author=metadata.author,
+            texts=texts,
+            paginated=paginated,
+            chunk_count=stored_count,
+        )
+    except LibraryError:
+        if not existed_before:
+            try:
+                delete_document(metadata.document_id, collection)
+            except StorageError as cleanup_err:
+                logger.error("Could not remove chunks of unrecorded document %s: %s", metadata.document_id[:12], cleanup_err)
+        raise
+    return stored_count
+
+
 def ingest_pdf(
     path: Path | str,
     collection: Collection,
+    library: Library,
     *,
     force: bool = False,
     source: str | None = None,
@@ -130,6 +189,7 @@ def ingest_pdf(
     Args:
         path: Path to the PDF file on disk.
         collection: Target ChromaDB collection.
+        library: Document library recording the document and its pages.
         force: Re-index even if the document hash is already stored.
         source: Value stored as the document source (defaults to the resolved file path).
         default_title: Title used when the PDF metadata has none.
@@ -144,6 +204,7 @@ def ingest_pdf(
         ChunkingError: If the text cannot be split into chunks.
         EmbeddingError: If the embedding model fails.
         StorageError: If the vector store cannot be read or written.
+        LibraryError: If the library cannot be read or written.
     """
     pdf_path = Path(path)
     stored_source = source if source is not None else str(pdf_path.resolve())
@@ -151,7 +212,7 @@ def ingest_pdf(
     if not force:
         _notify(on_progress, IngestionProgress(IngestionStep.CHECKING_INDEX))
         file_hash = compute_file_hash(pdf_path)
-        if document_exists(file_hash, collection):
+        if library.has_document(file_hash):
             logger.info("PDF already indexed, skipping: %s", file_hash[:12])
             return IngestionResult(
                 document_id=file_hash,
@@ -172,12 +233,13 @@ def ingest_pdf(
         title=extracted.title or default_title,
         author=extracted.author or default_author,
     )
-    stored_count = _index_text(
-        extracted.full_text,
+    stored_count = _index_and_record(
         metadata,
+        [page.text for page in extracted.pages],
+        True,
         collection,
+        library,
         on_progress,
-        page_texts=[page.text for page in extracted.pages],
     )
 
     logger.info("Indexed PDF %s (%d chunks)", extracted.file_hash[:12], stored_count)
@@ -194,6 +256,7 @@ def ingest_pdf(
 def ingest_web(
     url: str,
     collection: Collection,
+    library: Library,
     *,
     force: bool = False,
     on_progress: ProgressCallback | None = None,
@@ -206,6 +269,7 @@ def ingest_web(
     Args:
         url: URL of the web page.
         collection: Target ChromaDB collection.
+        library: Document library recording the document and its text.
         force: Re-index even if the content hash is already stored.
         on_progress: Optional callback notified before each pipeline step.
 
@@ -217,13 +281,14 @@ def ingest_web(
         ChunkingError: If the text cannot be split into chunks.
         EmbeddingError: If the embedding model fails.
         StorageError: If the vector store cannot be read or written.
+        LibraryError: If the library cannot be read or written.
     """
     _notify(on_progress, IngestionProgress(IngestionStep.EXTRACTING))
     extracted = extract_web_page(url)
 
     if not force:
         _notify(on_progress, IngestionProgress(IngestionStep.CHECKING_INDEX))
-        if document_exists(extracted.content_hash, collection):
+        if library.has_document(extracted.content_hash):
             logger.info("Web page already indexed, skipping: %s", extracted.content_hash[:12])
             return IngestionResult(
                 document_id=extracted.content_hash,
@@ -241,7 +306,7 @@ def ingest_web(
         title=extracted.title,
         author=extracted.author,
     )
-    stored_count = _index_text(extracted.text, metadata, collection, on_progress)
+    stored_count = _index_and_record(metadata, [extracted.text], False, collection, library, on_progress)
 
     logger.info("Indexed web page %s (%d chunks)", extracted.content_hash[:12], stored_count)
     return IngestionResult(

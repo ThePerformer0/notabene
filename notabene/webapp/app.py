@@ -62,13 +62,11 @@ from notabene.storage import (
     CollectionAccessError,
     EmptyBatchError,
     StorageError,
-    delete_document,
     get_chroma_client,
-    get_document_full_text,
     get_or_create_collection,
-    list_documents,
     search as chroma_search,
 )
+from notabene.library import Library, LibraryError
 from notabene.services import (
     IngestionProgress,
     IngestionResult,
@@ -76,6 +74,7 @@ from notabene.services import (
     ProgressCallback,
     ingest_pdf,
     ingest_web,
+    remove_document,
 )
 from notabene.storage.chroma_store import DEFAULT_PERSIST_DIR
 
@@ -86,6 +85,7 @@ logger = logging.getLogger("notabene.webapp")
 # ---------------------------------------------------------------------------
 
 DEMO_PERSIST_DIR: str = "demo_data/chroma_db"
+DEMO_LIBRARY_PATH: str = "demo_data/notabene.db"
 DEMO_GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEMO_GEMINI_MODEL: str = "gemini-2.5-flash"
 DEMO_REPO_URL: str = "https://github.com/ThePerformer0/notabene"
@@ -121,6 +121,7 @@ DOMAIN_EXCEPTIONS = (
     APIAuthenticationError,
     APIRequestError,
     APIRateLimitError,
+    LibraryError,
 )
 
 
@@ -253,6 +254,14 @@ def get_cached_collection() -> Any:
     else:
         client = get_chroma_client()
     return get_or_create_collection(client)
+
+
+@st.cache_resource
+def get_cached_library() -> Library:
+    """Open the SQLite document library (the demo corpus library in demo mode)."""
+    if _is_demo_mode():
+        return Library(DEMO_LIBRARY_PATH)
+    return Library()
 
 
 @contextmanager
@@ -535,6 +544,12 @@ def main() -> None:
 
     backend = configure_backend_sidebar()
     collection = get_cached_collection()
+    try:
+        library = get_cached_library()
+    except LibraryError as err:
+        logger.error("Cannot open the document library: %s", err)
+        st.error(f"The document library cannot be opened: {err}", icon=":material/error:")
+        st.stop()
 
     tab_add, tab_search, tab_ask, tab_summarize, tab_library = st.tabs([
         ":material/upload_file: Add",
@@ -578,6 +593,7 @@ def main() -> None:
                                 result = ingest_pdf(
                                     temp_path,
                                     collection,
+                                    library,
                                     force=force_pdf,
                                     source=uploaded_pdf.name,
                                     on_progress=_ingestion_status_writer(status),
@@ -604,6 +620,7 @@ def main() -> None:
                         result = ingest_web(
                             clean_url,
                             collection,
+                            library,
                             force=force_web,
                             on_progress=_ingestion_status_writer(status),
                         )
@@ -739,8 +756,9 @@ def main() -> None:
         )
 
         if summary_mode == "Already indexed document":
+            docs = []  # stays empty if the library cannot be read (the error is shown)
             with handle_app_errors("loading indexed documents"):
-                docs = list_documents(collection)
+                docs = library.list_documents()
 
             if not docs:
                 st.info("No documents indexed yet in the database.", icon=":material/info:")
@@ -776,7 +794,7 @@ def main() -> None:
                     else:
                         with handle_app_errors("summary generation"):
                             with st.spinner(f"Retrieving document and generating summary with {backend.model_name}..."):
-                                full_text = get_document_full_text(selected_id, collection)
+                                full_text = library.get_full_text(selected_id)
                                 if not full_text:
                                     st.error(f"Text not found for document '{selected_id}'.")
                                 else:
@@ -832,8 +850,9 @@ def main() -> None:
     # ==========================================
     with tab_library:
         st.subheader("Indexed Documents in NotaBene")
+        documents = []  # stays empty if the library cannot be read (the error is shown)
         with handle_app_errors("listing documents"):
-            documents = list_documents(collection)
+            documents = library.list_documents()
 
         if not documents:
             st.info("No documents indexed yet. Use the 'Add' tab to index your first documents.", icon=":material/info:")
@@ -845,6 +864,7 @@ def main() -> None:
                     "Title": d.title or "(Untitled)",
                     "Type": d.source_type.upper(),
                     "Source": d.source,
+                    "Pages": d.page_count,
                     "Chunks": d.chunk_count,
                 }
                 for d in documents
@@ -882,10 +902,10 @@ def main() -> None:
                             key="btn_confirm_delete",
                         ):
                             with handle_app_errors("document deletion"):
-                                deleted_count = delete_document(selected_del_id, collection)
+                                removal = remove_document(selected_del_id, collection, library)
                                 st.session_state.pop("pending_delete_id", None)
                                 st.success(
-                                    f"Document deleted successfully ({deleted_count} chunk(s) removed).",
+                                    f"Document deleted successfully ({removal.chunk_count} chunk(s) removed).",
                                     icon=":material/check_circle:",
                                 )
                                 st.rerun()
