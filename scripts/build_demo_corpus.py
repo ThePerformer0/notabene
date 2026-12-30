@@ -34,20 +34,13 @@ from notabene.ingestion import (
     PDFCorruptedError,
     PDFEmptyContentError,
     PDFEncryptedError,
-    extract_pdf,
 )
-from notabene.processing import (
-    EmbeddingError,
-    chunk_text,
-    embed_chunks,
-)
+from notabene.processing import EmbeddingError
+from notabene.services import IngestionProgress, IngestionStep, ingest_pdf
 from notabene.storage import (
-    DocumentMetadata,
     StorageError,
-    document_exists,
     get_chroma_client,
     get_or_create_collection,
-    store_embedded_chunks,
 )
 
 # ---------------------------------------------------------------------------
@@ -170,6 +163,23 @@ def _download_pdf(doc: DemoDocument, dest_path: Path) -> bool:
 # ---------------------------------------------------------------------------
 
 
+_PROGRESS_MESSAGES: dict[IngestionStep, str] = {
+    IngestionStep.CHECKING_INDEX: "  → Vérification de l'index…",
+    IngestionStep.EXTRACTING: "  → Extraction du texte PDF…",
+    IngestionStep.CHUNKING: "  → Découpage en chunks (%(char_count)s caractères)…",
+    IngestionStep.EMBEDDING: "  → Génération des embeddings pour %(chunk_count)s chunks…",
+    IngestionStep.STORING: "  → Stockage dans ChromaDB…",
+}
+
+
+def _log_progress(progress: IngestionProgress) -> None:
+    """Journalise chaque étape du pipeline d'ingestion."""
+    logger.info(
+        _PROGRESS_MESSAGES[progress.step],
+        {"char_count": progress.char_count, "chunk_count": progress.chunk_count},
+    )
+
+
 def _ingest_document(
     doc: DemoDocument,
     pdf_path: Path,
@@ -183,50 +193,31 @@ def _ingest_document(
         collection: Collection ChromaDB cible.
 
     Returns:
-        ``True`` si l'ingestion a réussi, ``False`` sinon.
+        ``True`` si l'ingestion a réussi (ou si le document était déjà indexé), ``False`` sinon.
     """
     try:
-        logger.info("  → Extraction du texte PDF…")
-        extracted = extract_pdf(pdf_path)
+        result = ingest_pdf(
+            pdf_path,
+            collection,  # type: ignore[arg-type]
+            source=doc.abstract_url,
+            default_title=doc.title,
+            default_author=doc.authors,
+            on_progress=_log_progress,
+        )
     except (PDFCorruptedError, PDFEncryptedError, PDFEmptyContentError) as err:
         logger.error("  ✗ Extraction PDF échouée : %s", err)
         return False
-
-    doc_id = extracted.file_hash
-
-    if document_exists(doc_id, collection):  # type: ignore[arg-type]
-        logger.info("  ⚡ Déjà indexé (hash: %s…) — ignoré.", doc_id[:12])
-        return True
-
-    logger.info(
-        "  → Découpage en chunks (%d caractères, %d pages)…",
-        len(extracted.full_text),
-        extracted.page_count,
-    )
-    chunks = chunk_text(extracted.full_text)
-
-    logger.info("  → Génération des embeddings pour %d chunks…", len(chunks))
-    try:
-        embedded = embed_chunks(chunks)
     except EmbeddingError as err:
         logger.error("  ✗ Embedding échoué : %s", err)
         return False
-
-    metadata = DocumentMetadata(
-        document_id=doc_id,
-        source_type="pdf",
-        source=doc.abstract_url,
-        title=extracted.title or doc.title,
-        author=extracted.author or doc.authors,
-    )
-
-    try:
-        stored = store_embedded_chunks(embedded, metadata, collection)  # type: ignore[arg-type]
     except StorageError as err:
         logger.error("  ✗ Stockage ChromaDB échoué : %s", err)
         return False
 
-    logger.info("  ✓ Indexé avec succès (%d chunks, ID: %s…)", stored, doc_id[:12])
+    if result.already_indexed:
+        logger.info("  ⚡ Déjà indexé (hash: %s…) — ignoré.", result.document_id[:12])
+    else:
+        logger.info("  ✓ Indexé avec succès (%d chunks, ID: %s…)", result.chunk_count, result.document_id[:12])
     return True
 
 

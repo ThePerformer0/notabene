@@ -68,7 +68,7 @@ Pendant la rédaction d'un mémoire de recherche (état de l'art sur l'analyse d
              └─────────────┘     └─────────────┘
 ```
 
-Chaque module (`ingestion`, `processing`, `storage`, `generation`) est indépendant, testé isolément (tests unitaires avec mocks) et testé en intégration (pipelines bout-en-bout). La CLI et l'interface web sont deux couches de présentation fines au-dessus des mêmes modules métier — aucune logique n'est dupliquée entre les deux.
+Chaque module (`ingestion`, `processing`, `storage`, `generation`) est indépendant, testé isolément (tests unitaires avec mocks) et testé en intégration (pipelines bout-en-bout). La couche `services` les assemble en traitements métier : l'import d'un document (déduplication → extraction → découpage → embeddings → stockage) est écrit une seule fois, dans `notabene/services/ingestion.py`, et signale sa progression par une fonction de rappel, sans jamais rien afficher lui-même. La CLI, l'interface web et le script de corpus de démo sont des couches de présentation fines au-dessus.
 
 Le module `generation` repose sur une interface commune (`GenerationBackend`), avec deux implémentations interchangeables : `OllamaBackend` (local) et `APIBackend` (tout fournisseur compatible OpenAI — OpenAI, Groq, Mistral, DeepSeek, ou OpenRouter pour accéder à Claude/Gemini/autres via une seule clé).
 

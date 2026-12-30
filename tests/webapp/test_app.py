@@ -10,6 +10,7 @@ from streamlit.testing.v1 import AppTest
 import notabene.generation as gen_mod
 import notabene.ingestion as ing_mod
 import notabene.processing as proc_mod
+import notabene.services as services_mod
 import notabene.storage as storage_mod
 from notabene.generation import (
     Citation,
@@ -17,6 +18,7 @@ from notabene.generation import (
     RAGAnswer,
     StructuredSummary,
 )
+from notabene.services import IngestionResult
 from notabene.storage.chroma_store import IndexedDocumentSummary, SearchResult
 import notabene.webapp.app as app_mod
 
@@ -45,19 +47,17 @@ def bridge_app_namespace_to_imports(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(storage_mod, "delete_document", lambda *a, **k: app_mod.delete_document(*a, **k))
     monkeypatch.setattr(storage_mod, "search", lambda *a, **k: app_mod.chroma_search(*a, **k))
     monkeypatch.setattr(storage_mod, "get_document_full_text", lambda *a, **k: app_mod.get_document_full_text(*a, **k))
-    monkeypatch.setattr(storage_mod, "document_exists", lambda *a, **k: app_mod.document_exists(*a, **k))
-    monkeypatch.setattr(storage_mod, "store_embedded_chunks", lambda *a, **k: app_mod.store_embedded_chunks(*a, **k))
     monkeypatch.setattr(storage_mod, "get_or_create_collection", lambda client: app_mod.get_cached_collection())
 
     # Ingestion
-    monkeypatch.setattr(ing_mod, "compute_file_hash", lambda *a, **k: app_mod.compute_file_hash(*a, **k))
     monkeypatch.setattr(ing_mod, "extract_pdf", lambda *a, **k: app_mod.extract_pdf(*a, **k))
-    monkeypatch.setattr(ing_mod, "extract_web_page", lambda *a, **k: app_mod.extract_web_page(*a, **k))
 
     # Processing
-    monkeypatch.setattr(proc_mod, "chunk_text", lambda *a, **k: app_mod.chunk_text(*a, **k))
-    monkeypatch.setattr(proc_mod, "embed_chunks", lambda *a, **k: app_mod.embed_chunks(*a, **k))
     monkeypatch.setattr(proc_mod, "embed_query", lambda *a, **k: app_mod.embed_query(*a, **k))
+
+    # Services
+    monkeypatch.setattr(services_mod, "ingest_pdf", lambda *a, **k: app_mod.ingest_pdf(*a, **k))
+    monkeypatch.setattr(services_mod, "ingest_web", lambda *a, **k: app_mod.ingest_web(*a, **k))
 
 
 @pytest.fixture
@@ -192,27 +192,23 @@ def test_backend_status_resets_on_config_change(
     assert any("Status not checked" in inf.value for inf in at.sidebar.info)
 
 
-def test_add_pdf_tab_deduplication_skips_pipeline(
+def _ingestion_result(*, already_indexed: bool) -> IngestionResult:
+    return IngestionResult(
+        document_id="mocked_hash_123456",
+        source_type="pdf",
+        source="sample.pdf",
+        title=None if already_indexed else "Attention Is All You Need",
+        chunk_count=0 if already_indexed else 3,
+        already_indexed=already_indexed,
+    )
+
+
+def test_add_pdf_tab_shows_warning_when_already_indexed(
     mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify that an already indexed PDF skips chunking, embedding, and storage."""
-    mock_backend = MagicMock(spec=OllamaBackend)
-    mock_backend.model_name = "llama3.1:8b"
-    mock_backend.is_available.return_value = True
-    monkeypatch.setattr("notabene.webapp.app.create_backend", lambda *args, **kwargs: mock_backend)
-
-    monkeypatch.setattr("notabene.webapp.app.compute_file_hash", lambda path: "mocked_hash_123")
-    monkeypatch.setattr("notabene.webapp.app.document_exists", lambda hash_val, coll: True)
-
-    mock_extract = MagicMock()
-    mock_chunk = MagicMock()
-    mock_embed = MagicMock()
-    mock_store = MagicMock()
-
-    monkeypatch.setattr("notabene.webapp.app.extract_pdf", mock_extract)
-    monkeypatch.setattr("notabene.webapp.app.chunk_text", mock_chunk)
-    monkeypatch.setattr("notabene.webapp.app.embed_chunks", mock_embed)
-    monkeypatch.setattr("notabene.webapp.app.store_embedded_chunks", mock_store)
+    """Verify that an already indexed PDF shows a warning and no success message."""
+    mock_ingest = MagicMock(return_value=_ingestion_result(already_indexed=True))
+    monkeypatch.setattr("notabene.webapp.app.ingest_pdf", mock_ingest)
 
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
     pdf_bytes = b"%PDF-1.4 sample test pdf file"
@@ -220,11 +216,111 @@ def test_add_pdf_tab_deduplication_skips_pipeline(
     at.button(key="btn_index_pdf").click().run()
 
     assert not at.exception
-    mock_extract.assert_not_called()
-    mock_chunk.assert_not_called()
-    mock_embed.assert_not_called()
-    mock_store.assert_not_called()
+    mock_ingest.assert_called_once()
+    assert mock_ingest.call_args.kwargs["force"] is False
+    assert mock_ingest.call_args.kwargs["source"] == "sample.pdf"
     assert any("already indexed" in w.value.lower() for w in at.warning)
+    assert not at.success
+
+
+def test_add_pdf_tab_shows_success_after_indexing(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that a newly indexed PDF shows its title and chunk count."""
+    mock_ingest = MagicMock(return_value=_ingestion_result(already_indexed=False))
+    monkeypatch.setattr("notabene.webapp.app.ingest_pdf", mock_ingest)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    pdf_bytes = b"%PDF-1.4 sample test pdf file"
+    at.file_uploader(key="tab_add_pdf_uploader").upload("sample.pdf", pdf_bytes, "application/pdf").run()
+    at.button(key="btn_index_pdf").click().run()
+
+    assert not at.exception
+    assert any(
+        "Attention Is All You Need" in s.value and "3 chunks" in s.value for s in at.success
+    )
+    assert not at.warning
+
+
+def test_add_pdf_tab_force_checkbox_is_forwarded(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that ticking 'Re-index anyway' forwards force=True to the ingestion service."""
+    mock_ingest = MagicMock(return_value=_ingestion_result(already_indexed=False))
+    monkeypatch.setattr("notabene.webapp.app.ingest_pdf", mock_ingest)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    pdf_bytes = b"%PDF-1.4 sample test pdf file"
+    at.file_uploader(key="tab_add_pdf_uploader").upload("sample.pdf", pdf_bytes, "application/pdf").run()
+    at.checkbox(key="tab_add_force_pdf").check().run()
+    at.button(key="btn_index_pdf").click().run()
+
+    assert not at.exception
+    assert mock_ingest.call_args.kwargs["force"] is True
+
+
+def _web_ingestion_result(*, already_indexed: bool) -> IngestionResult:
+    return IngestionResult(
+        document_id="webhash1234567890",
+        source_type="web",
+        source="https://example.com/article",
+        title="A Web Article",
+        chunk_count=0 if already_indexed else 5,
+        already_indexed=already_indexed,
+    )
+
+
+def _submit_web_url(force: bool = False) -> AppTest:
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    at.text_input(key="tab_add_web_url").input("  https://example.com/article  ").run()
+    if force:
+        at.checkbox(key="tab_add_force_web").check().run()
+    at.button(key="btn_index_web").click().run()
+    return at
+
+
+def test_add_web_tab_indexes_page_and_shows_success(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that the web tab sends the stripped URL to the service and shows the result."""
+    mock_ingest = MagicMock(return_value=_web_ingestion_result(already_indexed=False))
+    monkeypatch.setattr("notabene.webapp.app.ingest_web", mock_ingest)
+
+    at = _submit_web_url()
+
+    assert not at.exception
+    mock_ingest.assert_called_once()
+    assert mock_ingest.call_args.args[0] == "https://example.com/article"
+    assert mock_ingest.call_args.kwargs["force"] is False
+    assert any("A Web Article" in s.value and "5 chunks" in s.value for s in at.success)
+
+
+def test_add_web_tab_shows_warning_when_already_indexed(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify the already-indexed warning of the web tab."""
+    monkeypatch.setattr(
+        "notabene.webapp.app.ingest_web", MagicMock(return_value=_web_ingestion_result(already_indexed=True))
+    )
+
+    at = _submit_web_url()
+
+    assert not at.exception
+    assert any("already indexed" in w.value.lower() for w in at.warning)
+    assert not at.success
+
+
+def test_add_web_tab_force_checkbox_is_forwarded(
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that ticking 'Re-index anyway' on the web tab forwards force=True."""
+    mock_ingest = MagicMock(return_value=_web_ingestion_result(already_indexed=False))
+    monkeypatch.setattr("notabene.webapp.app.ingest_web", mock_ingest)
+
+    at = _submit_web_url(force=True)
+
+    assert not at.exception
+    assert mock_ingest.call_args.kwargs["force"] is True
 
 
 def test_search_tab_displays_results(

@@ -24,6 +24,7 @@ from notabene.ingestion.exceptions import (
 from notabene.ingestion.pdf import ExtractedPDF, PDFPage
 from notabene.processing.chunking import TextChunk
 from notabene.processing.embeddings import EmbeddedChunk
+from notabene.services import IngestionResult
 from notabene.storage.chroma_store import (
     IndexedDocumentSummary,
     SearchResult,
@@ -63,11 +64,11 @@ def test_add_pdf_already_indexed_skips_processing_without_force(
     mock_chunk = MagicMock()
     mock_embed = MagicMock()
 
-    monkeypatch.setattr("notabene.cli.compute_file_hash", mock_hash)
-    monkeypatch.setattr("notabene.cli.document_exists", mock_exists)
-    monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
-    monkeypatch.setattr("notabene.cli.chunk_text", mock_chunk)
-    monkeypatch.setattr("notabene.cli.embed_chunks", mock_embed)
+    monkeypatch.setattr("notabene.services.ingestion.compute_file_hash", mock_hash)
+    monkeypatch.setattr("notabene.services.ingestion.document_exists", mock_exists)
+    monkeypatch.setattr("notabene.services.ingestion.extract_pdf", mock_extract)
+    monkeypatch.setattr("notabene.services.ingestion.chunk_text", mock_chunk)
+    monkeypatch.setattr("notabene.services.ingestion.embed_chunks", mock_embed)
 
     result = runner.invoke(app, ["add", "pdf", str(pdf_file)])
 
@@ -91,9 +92,9 @@ def test_add_pdf_already_indexed_does_not_call_extract_pdf(
     mock_exists = MagicMock(return_value=True)
     mock_extract = MagicMock()
 
-    monkeypatch.setattr("notabene.cli.compute_file_hash", mock_hash)
-    monkeypatch.setattr("notabene.cli.document_exists", mock_exists)
-    monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
+    monkeypatch.setattr("notabene.services.ingestion.compute_file_hash", mock_hash)
+    monkeypatch.setattr("notabene.services.ingestion.document_exists", mock_exists)
+    monkeypatch.setattr("notabene.services.ingestion.extract_pdf", mock_extract)
 
     result = runner.invoke(app, ["add", "pdf", str(pdf_file)])
 
@@ -133,12 +134,12 @@ def test_add_pdf_force_flag_reindexes_even_if_exists(
     mock_embed = MagicMock(return_value=[fake_embedded])
     mock_store = MagicMock(return_value=1)
 
-    monkeypatch.setattr("notabene.cli.compute_file_hash", mock_hash)
-    monkeypatch.setattr("notabene.cli.extract_pdf", mock_extract)
-    monkeypatch.setattr("notabene.cli.document_exists", mock_exists)
-    monkeypatch.setattr("notabene.cli.chunk_text", mock_chunk)
-    monkeypatch.setattr("notabene.cli.embed_chunks", mock_embed)
-    monkeypatch.setattr("notabene.cli.store_embedded_chunks", mock_store)
+    monkeypatch.setattr("notabene.services.ingestion.compute_file_hash", mock_hash)
+    monkeypatch.setattr("notabene.services.ingestion.extract_pdf", mock_extract)
+    monkeypatch.setattr("notabene.services.ingestion.document_exists", mock_exists)
+    monkeypatch.setattr("notabene.services.ingestion.chunk_text", mock_chunk)
+    monkeypatch.setattr("notabene.services.ingestion.embed_chunks", mock_embed)
+    monkeypatch.setattr("notabene.services.ingestion.store_embedded_chunks", mock_store)
 
     result = runner.invoke(app, ["add", "pdf", str(pdf_file), "--force"])
 
@@ -172,12 +173,12 @@ def test_add_pdf_success_full_pipeline_invoked_in_order(
     fake_chunk = TextChunk(index=0, text="Transformers are fast and effective.", start_offset=0, end_offset=36, char_count=36)
     fake_embedded = EmbeddedChunk(chunk=fake_chunk, embedding=[0.2] * 4, model_name="test", embedding_dim=4)
 
-    monkeypatch.setattr("notabene.cli.compute_file_hash", lambda p: "hash987654321")
-    monkeypatch.setattr("notabene.cli.document_exists", lambda d, c: False)
-    monkeypatch.setattr("notabene.cli.extract_pdf", lambda p: fake_extracted)
-    monkeypatch.setattr("notabene.cli.chunk_text", lambda t: [fake_chunk])
-    monkeypatch.setattr("notabene.cli.embed_chunks", lambda c: [fake_embedded])
-    monkeypatch.setattr("notabene.cli.store_embedded_chunks", lambda e, m, c: 1)
+    monkeypatch.setattr("notabene.services.ingestion.compute_file_hash", lambda p: "hash987654321")
+    monkeypatch.setattr("notabene.services.ingestion.document_exists", lambda d, c: False)
+    monkeypatch.setattr("notabene.services.ingestion.extract_pdf", lambda p: fake_extracted)
+    monkeypatch.setattr("notabene.services.ingestion.chunk_text", lambda t: [fake_chunk])
+    monkeypatch.setattr("notabene.services.ingestion.embed_chunks", lambda c: [fake_embedded])
+    monkeypatch.setattr("notabene.services.ingestion.store_embedded_chunks", lambda e, m, c: 1)
 
     result = runner.invoke(app, ["add", "pdf", str(pdf_file)])
 
@@ -196,9 +197,9 @@ def test_add_pdf_encrypted_shows_clear_message_and_exits_nonzero(
     def mock_encrypted_extract(p: Path) -> None:
         raise PDFEncryptedError(str(p))
 
-    monkeypatch.setattr("notabene.cli.compute_file_hash", lambda p: "somehash")
-    monkeypatch.setattr("notabene.cli.document_exists", lambda d, c: False)
-    monkeypatch.setattr("notabene.cli.extract_pdf", mock_encrypted_extract)
+    monkeypatch.setattr("notabene.services.ingestion.compute_file_hash", lambda p: "somehash")
+    monkeypatch.setattr("notabene.services.ingestion.document_exists", lambda d, c: False)
+    monkeypatch.setattr("notabene.services.ingestion.extract_pdf", mock_encrypted_extract)
 
     result = runner.invoke(app, ["add", "pdf", str(pdf_file)])
 
@@ -213,12 +214,60 @@ def test_add_web_invalid_url_shows_clear_message(monkeypatch: pytest.MonkeyPatch
     def mock_invalid_web(url: str) -> None:
         raise InvalidURLError(url, "Invalid scheme")
 
-    monkeypatch.setattr("notabene.cli.extract_web_page", mock_invalid_web)
+    monkeypatch.setattr("notabene.services.ingestion.extract_web_page", mock_invalid_web)
 
     result = runner.invoke(app, ["add", "web", "ftp://invalid-url.com"])
 
     assert result.exit_code != 0
     assert "Erreur :" in result.output
+
+
+def _web_result(*, already_indexed: bool) -> IngestionResult:
+    return IngestionResult(
+        document_id="webhash1234567890",
+        source_type="web",
+        source="https://example.com/article",
+        title="A Web Article",
+        chunk_count=0 if already_indexed else 4,
+        already_indexed=already_indexed,
+    )
+
+
+@pytest.mark.parametrize(("args", "expected_force"), [([], False), (["--force"], True)])
+def test_add_web_passes_force_flag_to_service(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], expected_force: bool
+) -> None:
+    """Verify that --force is forwarded to the ingestion service, and omitted means False."""
+    mock_ingest = MagicMock(return_value=_web_result(already_indexed=False))
+    monkeypatch.setattr("notabene.cli.ingest_web", mock_ingest)
+
+    result = runner.invoke(app, ["add", "web", "https://example.com/article", *args])
+
+    assert result.exit_code == 0
+    assert mock_ingest.call_args.args[0] == "https://example.com/article"
+    assert mock_ingest.call_args.kwargs["force"] is expected_force
+
+
+def test_add_web_success_shows_title_and_chunk_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify the success message of a newly indexed web page."""
+    monkeypatch.setattr("notabene.cli.ingest_web", MagicMock(return_value=_web_result(already_indexed=False)))
+
+    result = runner.invoke(app, ["add", "web", "https://example.com/article"])
+
+    assert result.exit_code == 0
+    assert "A Web Article" in result.output
+    assert "4 chunks" in result.output
+
+
+def test_add_web_already_indexed_shows_notice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify the already-indexed notice for a web page."""
+    monkeypatch.setattr("notabene.cli.ingest_web", MagicMock(return_value=_web_result(already_indexed=True)))
+
+    result = runner.invoke(app, ["add", "web", "https://example.com/article"])
+
+    assert result.exit_code == 0
+    assert "déjà indexé" in result.output
+    assert "--force" in result.output
 
 
 def test_search_displays_results_table(monkeypatch: pytest.MonkeyPatch) -> None:

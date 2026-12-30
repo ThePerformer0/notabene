@@ -45,9 +45,7 @@ from notabene.ingestion import (
     WebEmptyContentError,
     WebFetchError,
     WebIngestionError,
-    compute_file_hash,
     extract_pdf,
-    extract_web_page,
 )
 from notabene.processing import (
     ChunkingError,
@@ -57,23 +55,26 @@ from notabene.processing import (
     EmptyTextError,
     InvalidChunkConfigError,
     ModelLoadError,
-    chunk_text,
-    embed_chunks,
     embed_query,
 )
 from notabene.storage import (
     CollectionAccessError,
-    DocumentMetadata,
     EmptyBatchError,
     StorageError,
     delete_document,
-    document_exists,
     get_chroma_client,
     get_document_full_text,
     get_or_create_collection,
     list_documents,
     search as chroma_search,
-    store_embedded_chunks,
+)
+from notabene.services import (
+    IngestionProgress,
+    IngestionResult,
+    IngestionStep,
+    ProgressCallback,
+    ingest_pdf,
+    ingest_web,
 )
 from notabene.storage.chroma_store import DEFAULT_PERSIST_DIR
 
@@ -266,6 +267,59 @@ def handle_app_errors(action_name: str) -> Generator[None, None, None]:
 # ---------------------------------------------------------------------------
 # Summary Rendering
 # ---------------------------------------------------------------------------
+
+
+_INGESTION_STEP_MESSAGES: dict[IngestionStep, str] = {
+    IngestionStep.CHECKING_INDEX: "Checking whether the document is already indexed...",
+    IngestionStep.EXTRACTING: "Extracting text and metadata...",
+    IngestionStep.CHUNKING: "Splitting text into chunks ({char_count} characters)...",
+    IngestionStep.EMBEDDING: "Generating embeddings for {chunk_count} chunks...",
+    IngestionStep.STORING: "Storing into ChromaDB vector store...",
+}
+
+
+def _ingestion_status_writer(status: Any) -> ProgressCallback:
+    """Build a progress callback that writes each pipeline step into a ``st.status`` container."""
+
+    def write(progress: IngestionProgress) -> None:
+        status.write(
+            _INGESTION_STEP_MESSAGES[progress.step].format(
+                char_count=progress.char_count,
+                chunk_count=progress.chunk_count,
+            )
+        )
+
+    return write
+
+
+def _finish_ingestion_status(status: Any, result: IngestionResult) -> None:
+    """Collapse the ``st.status`` container with a label matching the ingestion outcome."""
+    if result.already_indexed:
+        status.update(label="Document already indexed", state="complete", expanded=False)
+    else:
+        status.update(
+            label=f"Indexing successful ({result.chunk_count} chunks stored)",
+            state="complete",
+            expanded=False,
+        )
+
+
+def _show_ingestion_result(result: IngestionResult, kind_label: str, fallback_title: str) -> None:
+    """Display the final success or already-indexed message of an ingestion request."""
+    if result.already_indexed:
+        st.warning(
+            f"{kind_label} already indexed (hash: {result.document_id[:12]}...). "
+            "Check 'Re-index anyway' to force.",
+            icon=":material/info:",
+        )
+        return
+
+    display_title = result.title or fallback_title
+    st.success(
+        f"{kind_label} '{display_title}' indexed successfully "
+        f"({result.chunk_count} chunks, ID: {result.document_id[:12]}...).",
+        icon=":material/check_circle:",
+    )
 
 
 def _render_structured_summary(summary: StructuredSummary) -> None:
@@ -519,45 +573,16 @@ def main() -> None:
                             temp_path = Path(tmp_file.name)
 
                         try:
-                            quick_hash = compute_file_hash(temp_path)
-                            if not force_pdf and document_exists(quick_hash, collection):
-                                st.warning(
-                                    f"Document already indexed (hash: {quick_hash[:12]}...). "
-                                    "Check 'Re-index anyway' to force.",
-                                    icon=":material/info:",
+                            with st.status("Indexing PDF document...", expanded=True) as status:
+                                result = ingest_pdf(
+                                    temp_path,
+                                    collection,
+                                    force=force_pdf,
+                                    source=uploaded_pdf.name,
+                                    on_progress=_ingestion_status_writer(status),
                                 )
-                            else:
-                                with st.status("Indexing PDF document...", expanded=True) as status:
-                                    status.write("1/4 — Extracting text and metadata from PDF...")
-                                    extracted = extract_pdf(temp_path)
-
-                                    status.write(f"2/4 — Splitting text into chunks ({len(extracted.full_text)} characters)...")
-                                    chunks = chunk_text(extracted.full_text)
-
-                                    status.write(f"3/4 — Generating embeddings for {len(chunks)} chunks...")
-                                    embedded_chunks = embed_chunks(chunks)
-
-                                    status.write("4/4 — Storing into ChromaDB vector store...")
-                                    metadata = DocumentMetadata(
-                                        document_id=extracted.file_hash,
-                                        source_type="pdf",
-                                        source=uploaded_pdf.name,
-                                        title=extracted.title,
-                                        author=extracted.author,
-                                    )
-                                    stored_count = store_embedded_chunks(embedded_chunks, metadata, collection)
-                                    status.update(
-                                        label=f"Indexing successful ({stored_count} chunks stored)",
-                                        state="complete",
-                                        expanded=False,
-                                    )
-
-                                display_title = extracted.title or uploaded_pdf.name
-                                st.success(
-                                    f"PDF document '{display_title}' indexed successfully "
-                                    f"({stored_count} chunks, ID: {extracted.file_hash[:12]}...).",
-                                    icon=":material/check_circle:",
-                                )
+                                _finish_ingestion_status(status, result)
+                            _show_ingestion_result(result, "PDF document", uploaded_pdf.name)
                         finally:
                             temp_path.unlink(missing_ok=True)
 
@@ -575,44 +600,14 @@ def main() -> None:
                 with handle_app_errors("Web indexing"):
                     clean_url = url_input.strip()
                     with st.status("Indexing web page...", expanded=True) as status:
-                        status.write("1/4 — Downloading and extracting content...")
-                        extracted_web = extract_web_page(clean_url)
-
-                        if not force_web and document_exists(extracted_web.content_hash, collection):
-                            status.update(label="Web page already indexed", state="complete", expanded=False)
-                            st.warning(
-                                f"Web page already indexed (hash: {extracted_web.content_hash[:12]}...). "
-                                "Check 'Re-index anyway' to force.",
-                                icon=":material/info:",
-                            )
-                        else:
-                            status.write(f"2/4 — Splitting text into chunks ({len(extracted_web.text)} characters)...")
-                            chunks = chunk_text(extracted_web.text)
-
-                            status.write(f"3/4 — Generating embeddings for {len(chunks)} chunks...")
-                            embedded_chunks = embed_chunks(chunks)
-
-                            status.write("4/4 — Storing into ChromaDB...")
-                            metadata = DocumentMetadata(
-                                document_id=extracted_web.content_hash,
-                                source_type="web",
-                                source=extracted_web.url,
-                                title=extracted_web.title,
-                                author=extracted_web.author,
-                            )
-                            stored_count = store_embedded_chunks(embedded_chunks, metadata, collection)
-                            status.update(
-                                label=f"Indexing successful ({stored_count} chunks stored)",
-                                state="complete",
-                                expanded=False,
-                            )
-
-                            display_title = extracted_web.title or extracted_web.url
-                            st.success(
-                                f"Web page '{display_title}' indexed successfully "
-                                f"({stored_count} chunks, ID: {extracted_web.content_hash[:12]}...).",
-                                icon=":material/check_circle:",
-                            )
+                        result = ingest_web(
+                            clean_url,
+                            collection,
+                            force=force_web,
+                            on_progress=_ingestion_status_writer(status),
+                        )
+                        _finish_ingestion_status(status, result)
+                    _show_ingestion_result(result, "Web page", clean_url)
 
     # ==========================================
     # TAB 2: SEARCH

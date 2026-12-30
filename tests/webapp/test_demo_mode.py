@@ -18,6 +18,7 @@ from streamlit.testing.v1 import AppTest
 import notabene.generation as gen_mod
 import notabene.ingestion as ing_mod
 import notabene.processing as proc_mod
+import notabene.services as services_mod
 import notabene.storage as storage_mod
 from notabene.generation import APIBackend, OllamaBackend
 from notabene.storage.chroma_store import IndexedDocumentSummary
@@ -56,19 +57,17 @@ def bridge_app_namespace_to_imports(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(storage_mod, "delete_document", lambda *a, **k: app_mod.delete_document(*a, **k))
     monkeypatch.setattr(storage_mod, "search", lambda *a, **k: app_mod.chroma_search(*a, **k))
     monkeypatch.setattr(storage_mod, "get_document_full_text", lambda *a, **k: app_mod.get_document_full_text(*a, **k))
-    monkeypatch.setattr(storage_mod, "document_exists", lambda *a, **k: app_mod.document_exists(*a, **k))
-    monkeypatch.setattr(storage_mod, "store_embedded_chunks", lambda *a, **k: app_mod.store_embedded_chunks(*a, **k))
     monkeypatch.setattr(storage_mod, "get_or_create_collection", lambda client: app_mod.get_cached_collection())
 
     # Ingestion
-    monkeypatch.setattr(ing_mod, "compute_file_hash", lambda *a, **k: app_mod.compute_file_hash(*a, **k))
     monkeypatch.setattr(ing_mod, "extract_pdf", lambda *a, **k: app_mod.extract_pdf(*a, **k))
-    monkeypatch.setattr(ing_mod, "extract_web_page", lambda *a, **k: app_mod.extract_web_page(*a, **k))
 
     # Processing
-    monkeypatch.setattr(proc_mod, "chunk_text", lambda *a, **k: app_mod.chunk_text(*a, **k))
-    monkeypatch.setattr(proc_mod, "embed_chunks", lambda *a, **k: app_mod.embed_chunks(*a, **k))
     monkeypatch.setattr(proc_mod, "embed_query", lambda *a, **k: app_mod.embed_query(*a, **k))
+
+    # Services
+    monkeypatch.setattr(services_mod, "ingest_pdf", lambda *a, **k: app_mod.ingest_pdf(*a, **k))
+    monkeypatch.setattr(services_mod, "ingest_web", lambda *a, **k: app_mod.ingest_web(*a, **k))
 
 
 @pytest.fixture

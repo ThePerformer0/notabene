@@ -8,6 +8,7 @@ from typing import Any, ParamSpec, TypeVar
 
 from rich.console import Console
 from rich.panel import Panel
+from rich.status import Status
 from rich.table import Table
 import typer
 
@@ -33,9 +34,7 @@ from notabene.ingestion import (
     WebEmptyContentError,
     WebFetchError,
     WebIngestionError,
-    compute_file_hash,
     extract_pdf,
-    extract_web_page,
 )
 from notabene.processing import (
     ChunkingError,
@@ -45,23 +44,26 @@ from notabene.processing import (
     EmptyTextError,
     InvalidChunkConfigError,
     ModelLoadError,
-    chunk_text,
-    embed_chunks,
     embed_query,
 )
 from notabene.storage import (
     CollectionAccessError,
-    DocumentMetadata,
     EmptyBatchError,
     StorageError,
     delete_document,
-    document_exists,
     get_chroma_client,
     get_document_full_text,
     get_or_create_collection,
     list_documents,
     search as chroma_search,
-    store_embedded_chunks,
+)
+from notabene.services import (
+    IngestionProgress,
+    IngestionResult,
+    IngestionStep,
+    ProgressCallback,
+    ingest_pdf,
+    ingest_web,
 )
 
 logger = logging.getLogger("notabene.cli")
@@ -151,6 +153,41 @@ def _truncate_text(text: str, max_length: int = 150) -> str:
     return f"{truncated}..."
 
 
+_INGESTION_MESSAGES: dict[IngestionStep, str] = {
+    IngestionStep.CHECKING_INDEX: "Vérification de l'index...",
+    IngestionStep.EXTRACTING: "Extraction du document...",
+    IngestionStep.CHUNKING: "Découpage du texte en chunks...",
+    IngestionStep.EMBEDDING: "Génération des embeddings pour {chunk_count} chunks...",
+    IngestionStep.STORING: "Stockage dans la base vectorielle ChromaDB...",
+}
+
+
+def _ingestion_status_updater(status: Status) -> ProgressCallback:
+    """Build a progress callback that rewrites the Rich status line for each pipeline step."""
+
+    def update(progress: IngestionProgress) -> None:
+        message = _INGESTION_MESSAGES[progress.step].format(chunk_count=progress.chunk_count)
+        status.update(f"[cyan]{message}[/cyan]")
+
+    return update
+
+
+def _print_ingestion_result(result: IngestionResult, kind_label: str, fallback_title: str) -> None:
+    """Print the outcome of an ingestion request."""
+    if result.already_indexed:
+        console.print(
+            f"[yellow]Document déjà indexé[/yellow] (hash: [bold]{result.document_id[:12]}...[/bold]). "
+            "Utilisez [bold]--force[/bold] pour ré-indexer."
+        )
+        return
+
+    display_title = result.title or fallback_title
+    console.print(
+        f"[green]✓[/green] {kind_label} avec succès : [bold]{display_title}[/bold] "
+        f"({result.chunk_count} chunks, ID: [dim]{result.document_id[:12]}...[/dim])"
+    )
+
+
 @add_app.command(name="pdf")
 @handle_cli_errors
 def add_pdf(
@@ -164,44 +201,10 @@ def add_pdf(
 
     collection = _get_collection()
 
-    # Fast hash-based deduplication check before expensive PDF extraction
-    if not force:
-        with console.status("[cyan]Vérification de l'index...[/cyan]"):
-            quick_hash = compute_file_hash(path)
-        if document_exists(quick_hash, collection):
-            console.print(
-                f"[yellow]Document déjà indexé[/yellow] (hash: [bold]{quick_hash[:12]}...[/bold]). "
-                "Utilisez [bold]--force[/bold] pour ré-indexer."
-            )
-            return
+    with console.status("[cyan]Préparation...[/cyan]") as status:
+        result = ingest_pdf(path, collection, force=force, on_progress=_ingestion_status_updater(status))
 
-    with console.status("[cyan]Extraction du document PDF...[/cyan]"):
-        extracted = extract_pdf(path)
-
-    doc_id = extracted.file_hash
-
-    with console.status("[cyan]Découpage du texte en chunks...[/cyan]"):
-        chunks = chunk_text(extracted.full_text)
-
-    with console.status(f"[cyan]Génération des embeddings pour {len(chunks)} chunks...[/cyan]"):
-        embedded_chunks = embed_chunks(chunks)
-
-    metadata = DocumentMetadata(
-        document_id=doc_id,
-        source_type="pdf",
-        source=str(path.resolve()),
-        title=extracted.title,
-        author=extracted.author,
-    )
-
-    with console.status("[cyan]Stockage dans la base vectorielle ChromaDB...[/cyan]"):
-        stored_count = store_embedded_chunks(embedded_chunks, metadata, collection)
-
-    display_title = extracted.title or path.name
-    console.print(
-        f"[green]✓[/green] Document PDF indexé avec succès : [bold]{display_title}[/bold] "
-        f"({stored_count} chunks, ID: [dim]{doc_id[:12]}...[/dim])"
-    )
+    _print_ingestion_result(result, "Document PDF indexé", path.name)
 
 
 @add_app.command(name="web")
@@ -213,39 +216,10 @@ def add_web(
     """Ingest, chunk, embed, and index a web page."""
     collection = _get_collection()
 
-    with console.status("[cyan]Téléchargement et extraction de la page web...[/cyan]"):
-        extracted = extract_web_page(url)
+    with console.status("[cyan]Préparation...[/cyan]") as status:
+        result = ingest_web(url, collection, force=force, on_progress=_ingestion_status_updater(status))
 
-    doc_id = extracted.content_hash
-    if not force and document_exists(doc_id, collection):
-        console.print(
-            f"[yellow]Document déjà indexé[/yellow] (hash: [bold]{doc_id[:12]}...[/bold]). "
-            "Utilisez [bold]--force[/bold] pour ré-indexer."
-        )
-        return
-
-    with console.status("[cyan]Découpage du texte en chunks...[/cyan]"):
-        chunks = chunk_text(extracted.text)
-
-    with console.status(f"[cyan]Génération des embeddings pour {len(chunks)} chunks...[/cyan]"):
-        embedded_chunks = embed_chunks(chunks)
-
-    metadata = DocumentMetadata(
-        document_id=doc_id,
-        source_type="web",
-        source=extracted.url,
-        title=extracted.title,
-        author=extracted.author,
-    )
-
-    with console.status("[cyan]Stockage dans la base vectorielle ChromaDB...[/cyan]"):
-        stored_count = store_embedded_chunks(embedded_chunks, metadata, collection)
-
-    display_title = extracted.title or extracted.url
-    console.print(
-        f"[green]✓[/green] Page web indexée avec succès : [bold]{display_title}[/bold] "
-        f"({stored_count} chunks, ID: [dim]{doc_id[:12]}...[/dim])"
-    )
+    _print_ingestion_result(result, "Page web indexée", result.source)
 
 
 @app.command(name="search")

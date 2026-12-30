@@ -75,7 +75,7 @@ I didn't want to upload sensitive research drafts to paid proprietary cloud tool
              └─────────────┘     └─────────────┘
 ```
 
-Each module (`ingestion`, `processing`, `storage`, `generation`) is completely decoupled, heavily tested in isolation with mocks, and verified end-to-end through integration pipelines. Both the CLI and Web App are thin presentation layers on top of the exact same core business logic — zero duplicated code.
+Each module (`ingestion`, `processing`, `storage`, `generation`) is completely decoupled, heavily tested in isolation with mocks, and verified end-to-end through integration pipelines. The `services` layer composes them into business workflows: document ingestion (deduplication → extraction → chunking → embedding → storage) is written once in `notabene/services/ingestion.py` and reports progress through a callback, so it never prints anything itself. The CLI, the Web App and the demo-corpus script are thin presentation layers on top of it.
 
 ---
 
