@@ -34,6 +34,9 @@ class TextChunk:
         start_offset: Absolute start index of the core (non-overlapped) content in source text.
         end_offset: Absolute end index (exclusive) of the core content in source text.
         char_count: Total length of text (including overlap prefix).
+        page_start: 1-indexed page where the chunk text (overlap prefix included)
+            begins, or None when the source has no pages (web) or pages were not assigned.
+        page_end: 1-indexed page where the chunk text ends, or None (see page_start).
     """
 
     index: int
@@ -41,6 +44,8 @@ class TextChunk:
     start_offset: int
     end_offset: int
     char_count: int
+    page_start: int | None = None
+    page_end: int | None = None
 
 
 def _split_with_offsets(text: str, separator: str, start: int, end: int) -> list[tuple[int, int]]:

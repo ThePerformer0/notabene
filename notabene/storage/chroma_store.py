@@ -55,6 +55,9 @@ class SearchResult:
         text: Text content of the chunk.
         score: Cosine similarity score (1.0 = identical, 0.0 = orthogonal).
         distance: Raw cosine distance returned by ChromaDB.
+        page_start: 1-indexed first page of the chunk, or None when unknown
+            (web pages, or documents indexed before pages were recorded).
+        page_end: 1-indexed last page of the chunk, or None when unknown.
     """
 
     document_id: str
@@ -66,6 +69,8 @@ class SearchResult:
     text: str
     score: float
     distance: float
+    page_start: int | None = None
+    page_end: int | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +92,11 @@ class IndexedDocumentSummary:
     title: str | None
     author: str | None
     chunk_count: int
+
+
+def _optional_int(value: Any) -> int | None:
+    """Convert an optional metadata value to int, keeping None for missing keys."""
+    return None if value is None else int(value)
 
 
 def get_chroma_client(persist_directory: str | Path = DEFAULT_PERSIST_DIR) -> ClientAPI:
@@ -206,16 +216,21 @@ def store_embedded_chunks(
         ids.append(chunk_id)
         embeddings.append(ec.embedding)
         documents.append(ec.chunk.text)
-        metadatas.append(
-            {
-                "document_id": metadata.document_id,
-                "source_type": metadata.source_type,
-                "source": metadata.source,
-                "title": metadata.title if metadata.title is not None else "",
-                "author": metadata.author if metadata.author is not None else "",
-                "chunk_index": ec.chunk.index,
-            }
-        )
+        chunk_metadata: dict[str, Any] = {
+            "document_id": metadata.document_id,
+            "source_type": metadata.source_type,
+            "source": metadata.source,
+            "title": metadata.title if metadata.title is not None else "",
+            "author": metadata.author if metadata.author is not None else "",
+            "chunk_index": ec.chunk.index,
+        }
+        # Page keys are omitted when unknown: ChromaDB 0.5 rejects None values
+        # (recent versions drop them), so omission works across supported versions.
+        if ec.chunk.page_start is not None:
+            chunk_metadata["page_start"] = ec.chunk.page_start
+        if ec.chunk.page_end is not None:
+            chunk_metadata["page_end"] = ec.chunk.page_end
+        metadatas.append(chunk_metadata)
 
     logger.debug(
         "Upserting batch of %d chunks for document '%s' into collection '%s'",
@@ -306,6 +321,8 @@ def search(
                 text=str(doc_text),
                 score=score,
                 distance=float(dist),
+                page_start=_optional_int(meta.get("page_start")),
+                page_end=_optional_int(meta.get("page_end")),
             )
         )
 

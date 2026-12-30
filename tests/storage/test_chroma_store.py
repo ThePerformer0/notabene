@@ -430,3 +430,48 @@ def test_get_document_full_text_unknown_id_returns_empty_string(
 ) -> None:
     """Verify that get_document_full_text returns an empty string when document_id is not indexed."""
     assert get_document_full_text("nonexistent-doc-id", chroma_collection) == ""
+
+
+def _single_chunk(index: int, page_start: int | None, page_end: int | None, vector: list[float]) -> EmbeddedChunk:
+    text = f"Chunk {index} text."
+    return EmbeddedChunk(
+        chunk=TextChunk(
+            index=index,
+            text=text,
+            start_offset=0,
+            end_offset=len(text),
+            char_count=len(text),
+            page_start=page_start,
+            page_end=page_end,
+        ),
+        embedding=vector,
+        model_name="test",
+        embedding_dim=4,
+    )
+
+
+def test_page_range_round_trips_through_the_store(chroma_collection: Collection) -> None:
+    """Verify that page_start/page_end stored with a chunk come back on its search result."""
+    meta = DocumentMetadata(document_id="paged-doc", source_type="pdf", source="paged.pdf")
+    store_embedded_chunks(
+        [_single_chunk(0, 3, 4, [1.0, 0.0, 0.0, 0.0]), _single_chunk(1, 7, 7, [0.0, 1.0, 0.0, 0.0])],
+        meta,
+        chroma_collection,
+    )
+
+    results = search([1.0, 0.0, 0.0, 0.0], chroma_collection, top_k=2)
+
+    pages = {r.chunk_index: (r.page_start, r.page_end) for r in results}
+    assert pages == {0: (3, 4), 1: (7, 7)}
+
+
+def test_chunks_without_pages_are_stored_and_read_back_as_none(chroma_collection: Collection) -> None:
+    """Web chunks (and chunks indexed before pages existed) have no page metadata keys."""
+    meta = DocumentMetadata(document_id="web-doc", source_type="web", source="https://example.com")
+    store_embedded_chunks([_single_chunk(0, None, None, [1.0, 0.0, 0.0, 0.0])], meta, chroma_collection)
+
+    stored = chroma_collection.get(ids=["web-doc:0"], include=["metadatas"])["metadatas"][0]
+    assert "page_start" not in stored and "page_end" not in stored
+
+    [result] = search([1.0, 0.0, 0.0, 0.0], chroma_collection, top_k=1)
+    assert (result.page_start, result.page_end) == (None, None)

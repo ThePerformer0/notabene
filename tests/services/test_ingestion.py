@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from notabene.ingestion.exceptions import PDFEncryptedError, WebFetchError
-from notabene.ingestion.pdf import ExtractedPDF
+from notabene.ingestion.pdf import ExtractedPDF, PDFPage
 from notabene.ingestion.web import ExtractedWebPage
 from notabene.processing.chunking import TextChunk
 from notabene.processing.embeddings import EmbeddedChunk
@@ -22,14 +22,18 @@ from notabene.storage.chroma_store import DocumentMetadata
 MODULE = "notabene.services.ingestion"
 
 
+_PAGE_TEXTS = ["Transformers rely", "on attention."]
+_FULL_TEXT = "\n\n".join(_PAGE_TEXTS)  # page 1 = [0, 19), page 2 starts at offset 19
+
+
 def _make_pdf(path: Path, title: str | None = "Attention Is All You Need", author: str | None = "Vaswani") -> ExtractedPDF:
     return ExtractedPDF(
         source_path=path,
         title=title,
         author=author,
-        page_count=1,
-        pages=[],
-        full_text="Transformers rely on attention.",
+        page_count=len(_PAGE_TEXTS),
+        pages=[PDFPage(number=i, text=t, char_count=len(t)) for i, t in enumerate(_PAGE_TEXTS, start=1)],
+        full_text=_FULL_TEXT,
         file_hash="pdfhash1234567890",
         extracted_at=datetime.now(timezone.utc),
     )
@@ -99,8 +103,8 @@ def test_ingest_pdf_runs_full_pipeline_and_returns_result(pdf_file: Path, pipeli
     assert result.source == str(pdf_file.resolve())
     assert result.title == "Attention Is All You Need"
     assert result.chunk_count == 2
-    pipeline["chunk_text"].assert_called_once_with("Transformers rely on attention.")
-    pipeline["embed_chunks"].assert_called_once_with([_CHUNK, _CHUNK])
+    pipeline["chunk_text"].assert_called_once_with(_FULL_TEXT)
+    pipeline["embed_chunks"].assert_called_once()
     embedded, metadata, used_collection = pipeline["store_embedded_chunks"].call_args.args
     assert embedded == [_EMBEDDED, _EMBEDDED]
     assert used_collection is collection
@@ -177,7 +181,7 @@ def test_ingest_pdf_reports_progress_in_order(pdf_file: Path, pipeline: dict[str
         IngestionStep.EMBEDDING,
         IngestionStep.STORING,
     ]
-    text_length = len("Transformers rely on attention.")
+    text_length = len(_FULL_TEXT)
     assert events[2].char_count == text_length
     assert events[3].chunk_count == 2
 
@@ -257,3 +261,33 @@ def test_ingest_web_propagates_fetch_errors(pipeline: dict[str, MagicMock]) -> N
         ingest_web("https://example.com/article", MagicMock())
 
     pipeline["document_exists"].assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Page attribution
+# ---------------------------------------------------------------------------
+
+
+def _chunk(index: int, start: int, end: int) -> TextChunk:
+    text = _FULL_TEXT[start:end]
+    return TextChunk(index=index, text=text, start_offset=start, end_offset=end, char_count=len(text))
+
+
+def test_ingest_pdf_records_the_pages_of_each_chunk(pdf_file: Path, pipeline: dict[str, MagicMock]) -> None:
+    pipeline["extract_pdf"].return_value = _make_pdf(pdf_file)
+    # chunk 0 stays on page 1 (separator included), chunk 1 is on page 2, chunk 2 straddles both.
+    pipeline["chunk_text"].return_value = [_chunk(0, 0, 19), _chunk(1, 19, len(_FULL_TEXT)), _chunk(2, 5, 25)]
+
+    ingest_pdf(pdf_file, MagicMock())
+
+    embedded_input = pipeline["embed_chunks"].call_args.args[0]
+    assert [(c.page_start, c.page_end) for c in embedded_input] == [(1, 1), (2, 2), (1, 2)]
+    assert [c.text for c in embedded_input] == [_FULL_TEXT[0:19], _FULL_TEXT[19:], _FULL_TEXT[5:25]]
+
+
+def test_ingest_web_leaves_pages_unknown(pipeline: dict[str, MagicMock]) -> None:
+    ingest_web("https://example.com/article", MagicMock())
+
+    embedded_input = pipeline["embed_chunks"].call_args.args[0]
+    assert embedded_input == [_CHUNK, _CHUNK]
+    assert all(c.page_start is None and c.page_end is None for c in embedded_input)

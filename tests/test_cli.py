@@ -164,8 +164,8 @@ def test_add_pdf_success_full_pipeline_invoked_in_order(
         source_path=pdf_file,
         title="Attention Is All You Need",
         author="Vaswani et al.",
-        page_count=2,
-        pages=[],
+        page_count=1,
+        pages=[PDFPage(number=1, text="Transformers are fast and effective.", char_count=36)],
         full_text="Transformers are fast and effective.",
         file_hash="hash987654321",
         extracted_at=datetime.now(timezone.utc),
@@ -283,6 +283,8 @@ def test_search_displays_results_table(monkeypatch: pytest.MonkeyPatch) -> None:
             text="Passage retrieval maps queries to continuous vectors.",
             score=0.8876,
             distance=0.1124,
+            page_start=5,
+            page_end=5,
         )
     ]
 
@@ -295,6 +297,7 @@ def test_search_displays_results_table(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Dense Retrieval Overview" in result.output
     assert "0.89" in result.output
     assert "PDF" in result.output
+    assert "p. 5" in result.output
 
 
 def test_search_no_results_shows_clear_message(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -613,7 +616,9 @@ def test_summarize_with_api_backend_success(
 def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify that ask displays the generated answer along with cited sources."""
     fake_citations = [
-        Citation(document_id="doc-1", title="Transformer Paper", source="trans.pdf", chunk_index=2),
+        Citation(
+            document_id="doc-1", title="Transformer Paper", source="trans.pdf", chunk_index=2, page_start=3, page_end=4
+        ),
         Citation(document_id="doc-2", title="BERT Paper", source="bert.pdf", chunk_index=0),
     ]
     fake_rag_answer = RAGAnswer(
@@ -639,8 +644,9 @@ def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch) -> N
     assert "Sources citées" in result.output
     assert "Transformer Paper" in result.output
     assert "BERT Paper" in result.output
-    assert "chunk #2" in result.output
-    assert "chunk #0" in result.output
+    assert "pp. 3–4" in result.output
+    assert "chunk #2" not in result.output
+    assert "chunk #0" in result.output  # no page known: falls back to the chunk number
 
 
 def test_ask_no_citations_shows_warning(monkeypatch: pytest.MonkeyPatch) -> None:

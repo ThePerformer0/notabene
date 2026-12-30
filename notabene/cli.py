@@ -45,6 +45,7 @@ from notabene.processing import (
     InvalidChunkConfigError,
     ModelLoadError,
     embed_query,
+    format_chunk_location,
 )
 from notabene.storage import (
     CollectionAccessError,
@@ -256,7 +257,7 @@ def search_documents(
     table.add_column("Score", justify="center", style="cyan", no_wrap=True)
     table.add_column("Titre / Source", style="bold green", max_width=30)
     table.add_column("Type", justify="center", style="magenta", no_wrap=True)
-    table.add_column("Chunk", justify="center", style="dim", no_wrap=True)
+    table.add_column("Page", justify="center", style="dim", no_wrap=True)
     table.add_column("Extrait", style="white")
 
     for res in results:
@@ -266,7 +267,7 @@ def search_documents(
             f"{res.score:.2f}",
             doc_display,
             res.source_type.upper(),
-            str(res.chunk_index),
+            format_chunk_location(res.page_start, res.page_end, res.chunk_index),
             excerpt,
         )
 
@@ -447,7 +448,7 @@ def ask_question(
         for i, cit in enumerate(rag_answer.citations, start=1):
             doc_title = cit.title if cit.title else Path(cit.source).name if cit.source.endswith(".pdf") else cit.source
             console.print(
-                f"  [{i}] [bold]{doc_title}[/bold] (source: {cit.source}, chunk #{cit.chunk_index})"
+                f"  [{i}] [bold]{doc_title}[/bold] (source: {cit.source}, {format_chunk_location(cit.page_start, cit.page_end, cit.chunk_index)})"
             )
     elif "aucune information trouvée" not in rag_answer.answer.lower():
         console.print("\n[yellow]⚠ Le modèle n'a cité aucune source spécifique pour cette réponse.[/yellow]")

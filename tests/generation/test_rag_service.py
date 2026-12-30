@@ -176,3 +176,39 @@ def test_summarize_document_propagates_backend_exceptions() -> None:
 
     with pytest.raises(ValueError, match="Backend error"):
         summarize_document("Text", backend=backend)
+
+
+def _paged_result(chunk_index: int, page_start: int | None, page_end: int | None) -> SearchResult:
+    return SearchResult(
+        document_id="doc-paged",
+        source="/papers/rag.pdf",
+        source_type="pdf",
+        title="RAG Paper",
+        author=None,
+        chunk_index=chunk_index,
+        text=f"content {chunk_index}",
+        score=0.9,
+        distance=0.1,
+        page_start=page_start,
+        page_end=page_end,
+    )
+
+
+def test_answer_with_rag_gives_the_model_page_numbers_when_known() -> None:
+    backend = FakeBackend(response_text="Réponse [Source 1].")
+    results = [_paged_result(4, 3, 4), _paged_result(9, None, None)]
+
+    answer_with_rag("question ?", results, backend)
+
+    prompt = backend.chat_calls[0]["user_prompt"]
+    assert '[Source 1] (document: "RAG Paper", pp. 3–4):' in prompt
+    assert '[Source 2] (document: "RAG Paper", chunk #9):' in prompt
+
+
+def test_answer_with_rag_citations_carry_the_page_range() -> None:
+    backend = FakeBackend(response_text="Voir [Source 2] et [Source 1].")
+    results = [_paged_result(0, 1, 1), _paged_result(5, 6, 7)]
+
+    rag = answer_with_rag("question ?", results, backend)
+
+    assert [(c.chunk_index, c.page_start, c.page_end) for c in rag.citations] == [(5, 6, 7), (0, 1, 1)]

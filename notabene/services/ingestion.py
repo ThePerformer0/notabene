@@ -20,7 +20,7 @@ from pathlib import Path
 from chromadb.api.models.Collection import Collection
 
 from notabene.ingestion import compute_file_hash, extract_pdf, extract_web_page
-from notabene.processing import chunk_text, embed_chunks
+from notabene.processing import assign_pages, chunk_text, embed_chunks
 from notabene.storage import DocumentMetadata, document_exists, store_embedded_chunks
 
 logger = logging.getLogger("notabene.services.ingestion")
@@ -87,10 +87,17 @@ def _index_text(
     metadata: DocumentMetadata,
     collection: Collection,
     on_progress: ProgressCallback | None,
+    page_texts: list[str] | None = None,
 ) -> int:
-    """Chunk, embed and store a document's text; return the number of chunks stored."""
+    """Chunk, embed and store a document's text; return the number of chunks stored.
+
+    When ``page_texts`` is given (paginated sources), each chunk records the
+    page range it comes from.
+    """
     _notify(on_progress, IngestionProgress(IngestionStep.CHUNKING, char_count=len(text)))
     chunks = chunk_text(text)
+    if page_texts is not None:
+        chunks = assign_pages(chunks, text, page_texts)
 
     _notify(
         on_progress,
@@ -165,7 +172,13 @@ def ingest_pdf(
         title=extracted.title or default_title,
         author=extracted.author or default_author,
     )
-    stored_count = _index_text(extracted.full_text, metadata, collection, on_progress)
+    stored_count = _index_text(
+        extracted.full_text,
+        metadata,
+        collection,
+        on_progress,
+        page_texts=[page.text for page in extracted.pages],
+    )
 
     logger.info("Indexed PDF %s (%d chunks)", extracted.file_hash[:12], stored_count)
     return IngestionResult(

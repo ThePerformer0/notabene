@@ -56,6 +56,7 @@ from notabene.processing import (
     InvalidChunkConfigError,
     ModelLoadError,
     embed_query,
+    format_chunk_location,
 )
 from notabene.storage import (
     CollectionAccessError,
@@ -643,7 +644,8 @@ def main() -> None:
                     st.markdown(f"**{len(results)} relevant passage(s) found:**")
                     for res in results:
                         doc_display = res.title if res.title else res.source
-                        expander_title = f"[{res.source_type.upper()}] {doc_display} — Score: {res.score:.2f} (Chunk #{res.chunk_index})"
+                        location = format_chunk_location(res.page_start, res.page_end, res.chunk_index)
+                        expander_title = f"[{res.source_type.upper()}] {doc_display} — Score: {res.score:.2f} ({location})"
                         with st.expander(expander_title, expanded=False):
                             st.markdown(f"**Source:** `{res.source}`")
                             if res.author:
@@ -716,7 +718,8 @@ def main() -> None:
                         st.markdown("### :material/format_quote: Cited Sources")
                         for i, cit in enumerate(rag_answer.citations, start=1):
                             title = cit.title if cit.title else Path(cit.source).name if cit.source.endswith(".pdf") else cit.source
-                            st.markdown(f"**[{i}]** `{title}` — *Source: {cit.source}* (chunk #{cit.chunk_index})")
+                            location = format_chunk_location(cit.page_start, cit.page_end, cit.chunk_index)
+                            st.markdown(f"**[{i}]** `{title}` — *Source: {cit.source}* ({location})")
                     elif "no information found" not in rag_answer.answer.lower() and "aucune information" not in rag_answer.answer.lower():
                         st.warning(
                             "The model did not cite any specific sources for this answer.",

@@ -45,7 +45,7 @@ I didn't want to upload sensitive research drafts to paid proprietary cloud tool
 - 🧩 **Context-Aware Chunking**: Hierarchical text splitting respecting paragraphs, sentences, and window boundaries.
 - 🔍 **Semantic Search**: Search by meaning across your library using multilingual dense embeddings (`intfloat/multilingual-e5-base`), with source-type filtering.
 - 🎯 **Structured Research Summaries**: Instant 4-quadrant academic breakdown: **Problem**, **Method**, **Key Result**, and **Limitations**.
-- 💬 **Grounded Q&A (RAG)**: Answers questions strictly from your indexed documents, with explicit citations (`[Source 1]`, `[Source 2]`) and zero fabricated claims.
+- 💬 **Grounded Q&A (RAG)**: Answers questions strictly from your indexed documents, with explicit citations (`[Source 1]`, `[Source 2]`) that point to the exact PDF page (`p. 7`, or `pp. 7–8` when a passage spans a page break), and zero fabricated claims.
 - ⚡ **Content-Hash Deduplication**: Automatic SHA-256 fingerprinting prevents re-indexing documents you've already processed.
 - 🔄 **Dual-Engine LLM Support**: Runs 100% locally with [Ollama](https://ollama.com) (free & private), or connects to any OpenAI-compatible API (OpenAI, Gemini, Groq, Mistral, DeepSeek, OpenRouter).
 - 🖥️ **Two Interfaces**: A blazing-fast rich terminal CLI (`notab`) and a sleek, interactive web dashboard ([Streamlit](https://streamlit.io)).

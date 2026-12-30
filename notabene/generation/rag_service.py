@@ -5,6 +5,7 @@ import logging
 import re
 
 from notabene.generation.base import GenerationBackend
+from notabene.processing.page_mapping import format_chunk_location
 from notabene.storage.chroma_store import SearchResult
 
 logger = logging.getLogger("notabene.generation.rag_service")
@@ -41,12 +42,16 @@ class Citation:
         title: Document title or None.
         source: File path or URL of the document origin.
         chunk_index: Index of the cited chunk within the document.
+        page_start: 1-indexed first page of the cited chunk, or None when unknown.
+        page_end: 1-indexed last page of the cited chunk, or None when unknown.
     """
 
     document_id: str
     title: str | None
     source: str
     chunk_index: int
+    page_start: int | None = None
+    page_end: int | None = None
 
 
 @dataclass(frozen=True)
@@ -163,9 +168,8 @@ def answer_with_rag(
     context_parts: list[str] = []
     for i, res in enumerate(context_chunks, start=1):
         doc_display = res.title if res.title else res.source
-        context_parts.append(
-            f"[Source {i}] (document: \"{doc_display}\", chunk {res.chunk_index}):\n{res.text}"
-        )
+        location = format_chunk_location(res.page_start, res.page_end, res.chunk_index)
+        context_parts.append(f"[Source {i}] (document: \"{doc_display}\", {location}):\n{res.text}")
     context_text = "\n\n".join(context_parts)
 
     system_prompt = (
@@ -212,6 +216,8 @@ def answer_with_rag(
                     title=matched_res.title,
                     source=matched_res.source,
                     chunk_index=matched_res.chunk_index,
+                    page_start=matched_res.page_start,
+                    page_end=matched_res.page_end,
                 )
             )
 

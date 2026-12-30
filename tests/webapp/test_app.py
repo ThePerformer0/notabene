@@ -343,7 +343,20 @@ def test_search_tab_displays_results(
             text="Optimization in deep neural networks relies on stochastic gradient descent.",
             score=0.92,
             distance=0.08,
-        )
+            page_start=2,
+            page_end=3,
+        ),
+        SearchResult(
+            document_id="doc_web_456",
+            source="https://example.com/post",
+            source_type="web",
+            title="A Blog Post",
+            author=None,
+            chunk_index=7,
+            text="Momentum speeds up convergence.",
+            score=0.81,
+            distance=0.19,
+        ),
     ]
 
     monkeypatch.setattr("notabene.webapp.app.embed_query", lambda q: [0.1, 0.2, 0.3])
@@ -357,6 +370,9 @@ def test_search_tab_displays_results(
     all_markdown = " ".join(m.value for m in at.markdown)
     assert "relevant passage(s)" in all_markdown.lower()
     assert "Ian Goodfellow" in all_markdown or any("Deep Learning Foundations" in exp.label for exp in at.expander)
+    labels = [exp.label for exp in at.expander]
+    assert any("Deep Learning Foundations" in label and "(pp. 2–3)" in label for label in labels)
+    assert any("A Blog Post" in label and "(chunk #7)" in label for label in labels)
 
 
 def test_ask_tab_warns_when_backend_not_verified(
@@ -390,6 +406,8 @@ def test_ask_tab_shows_answer_and_citations(
             title="Transformer Architecture",
             source="attention.pdf",
             chunk_index=1,
+            page_start=4,
+            page_end=4,
         )
     ]
     fake_answer = RAGAnswer(
@@ -415,6 +433,7 @@ def test_ask_tab_shows_answer_and_citations(
     assert "Transformers use the self-attention mechanism" in all_markdown
     assert "Transformer Architecture" in all_markdown
     assert "attention.pdf" in all_markdown
+    assert "(p. 4)" in all_markdown
 
 
 def test_library_tab_delete_requires_confirmation(

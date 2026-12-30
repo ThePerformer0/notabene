@@ -36,7 +36,7 @@ Pendant la rédaction d'un mémoire de recherche (état de l'art sur l'analyse d
 ## Fonctionnalités
 
 - **Ingestion** de fichiers PDF et de pages web
-- **Découpage** du texte en chunks cohérents (respect des frontières de paragraphes/phrases)
+- **Découpage** du texte en chunks cohérents (respect des frontières de paragraphes/phrases), chacun rattaché à sa ou ses pages d'origine pour des citations précises (`p. 7`, `pp. 7–8`)
 - **Indexation sémantique** via embeddings multilingues (`intfloat/multilingual-e5-base`)
 - **Recherche par sens**, pas seulement par mot-clé, avec filtrage par type de source
 - **Résumé structuré** orienté recherche (problème / méthode / résultat / limites)

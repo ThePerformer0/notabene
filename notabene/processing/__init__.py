@@ -13,6 +13,11 @@ from notabene.processing.embeddings import (
     embed_chunks,
     embed_query,
 )
+from notabene.processing.page_mapping import (
+    assign_pages,
+    format_chunk_location,
+    format_page_range,
+)
 from notabene.processing.exceptions import (
     ChunkingError,
     EmbeddingDimensionMismatchError,
@@ -32,6 +37,10 @@ __all__ = [
     "ChunkingError",
     "EmptyTextError",
     "InvalidChunkConfigError",
+    # Page attribution
+    "assign_pages",
+    "format_chunk_location",
+    "format_page_range",
     # Embeddings
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_MODEL_NAME",
