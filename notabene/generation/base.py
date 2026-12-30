@@ -1,6 +1,6 @@
 """Base interface and protocol definition for text generation backends in NotaBene."""
 
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class GenerationBackend(Protocol):
@@ -16,8 +16,18 @@ class GenerationBackend(Protocol):
         (PAS un appel de génération complet)."""
         ...
 
-    def chat(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+    def chat(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.1,
+        json_schema: dict[str, Any] | None = None,
+    ) -> str:
         """Envoie un prompt système + utilisateur, retourne la réponse texte brute.
+
+        Avec ``json_schema``, le backend demande au modèle une réponse JSON
+        conforme à ce schéma, quand le fournisseur sait l'imposer. La réponse
+        reste à valider par l'appelant (voir ``generation.structured``).
 
         Raises:
             GenerationError (ou sous-classe) en cas d'échec — voir

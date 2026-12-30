@@ -177,3 +177,98 @@ def test_api_backend_is_available_false_without_real_call_on_missing_key(
     assert backend.is_available() is False
     mock_openai_cls.assert_not_called()
 
+
+
+_SCHEMA = {"title": "RAGPayload", "type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
+
+
+def _client_returning(content: str) -> MagicMock:
+    mock_client = MagicMock()
+    mock_choice = MagicMock()
+    mock_choice.message.content = content
+    mock_response = MagicMock()
+    mock_response.choices = [mock_choice]
+    mock_client.chat.completions.create.return_value = mock_response
+    return mock_client
+
+
+def test_api_backend_sends_the_json_schema_as_response_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_client = _client_returning('{"answer": "ok"}')
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: mock_client)
+
+    result = APIBackend(api_key="sk-valid-key").chat("Système", "Question", json_schema=_SCHEMA)
+
+    assert result == '{"answer": "ok"}'
+    response_format = mock_client.chat.completions.create.call_args.kwargs["response_format"]
+    schema_without_title = {k: v for k, v in _SCHEMA.items() if k != "title"}
+    assert response_format == {
+        "type": "json_schema",
+        "json_schema": {"name": "RAGPayload", "schema": schema_without_title},
+    }
+
+
+def test_api_backend_retries_without_response_format_when_the_provider_rejects_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_client = _client_returning('{"answer": "ok"}')
+    rejected = openai.BadRequestError(
+        "Invalid parameter", response=_make_dummy_response(400), body={"param": "response_format"}
+    )
+    mock_client.chat.completions.create.side_effect = [rejected, mock_client.chat.completions.create.return_value]
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: mock_client)
+
+    result = APIBackend(api_key="sk-valid-key").chat("Système", "Question", json_schema=_SCHEMA)
+
+    assert result == '{"answer": "ok"}'
+    first, second = mock_client.chat.completions.create.call_args_list
+    assert "response_format" in first.kwargs
+    assert "response_format" not in second.kwargs
+    assert second.kwargs["messages"] == first.kwargs["messages"]
+
+
+def test_api_backend_bad_request_without_schema_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.side_effect = openai.BadRequestError(
+        "context too long", response=_make_dummy_response(400), body=None
+    )
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: mock_client)
+
+    with pytest.raises(APIRequestError):
+        APIBackend(api_key="sk-valid-key").chat("Système", "Question")
+
+    assert mock_client.chat.completions.create.call_count == 1
+
+
+def test_api_backend_schema_name_is_sanitized(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_client = _client_returning("{}")
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: mock_client)
+
+    APIBackend(api_key="sk-valid-key").chat("S", "Q", json_schema={"title": "My Schema (v2)", "type": "object"})
+
+    assert mock_client.chat.completions.create.call_args.kwargs["response_format"]["json_schema"]["name"] == "My_Schema__v2_"
+
+
+def test_api_backend_retries_without_response_format_on_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_client = _client_returning('{"answer": "ok"}')
+    rejected = openai.UnprocessableEntityError("json_schema is not supported", response=_make_dummy_response(422), body=None)
+    mock_client.chat.completions.create.side_effect = [rejected, mock_client.chat.completions.create.return_value]
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: mock_client)
+
+    assert APIBackend(api_key="sk-valid-key").chat("S", "Q", json_schema=_SCHEMA) == '{"answer": "ok"}'
+    assert "response_format" not in mock_client.chat.completions.create.call_args_list[1].kwargs
+
+
+def test_api_backend_does_not_retry_errors_unrelated_to_the_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A context-length error would only fail again: one call, not two."""
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.side_effect = openai.BadRequestError(
+        "This model's maximum context length is 8192 tokens",
+        response=_make_dummy_response(400),
+        body={"code": "context_length_exceeded"},
+    )
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: mock_client)
+
+    with pytest.raises(APIRequestError):
+        APIBackend(api_key="sk-valid-key").chat("S", "Q", json_schema=_SCHEMA)
+
+    assert mock_client.chat.completions.create.call_count == 1

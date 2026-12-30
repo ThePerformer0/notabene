@@ -1,5 +1,6 @@
 """Integration tests for the RAG and summarization generation pipeline."""
 
+import json
 import os
 from unittest.mock import MagicMock
 
@@ -43,9 +44,15 @@ def test_search_then_rag_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
     ]
 
-    mock_llm_output = (
-        "Selon [Source 1], le Transformer est le premier modèle basé uniquement sur le mécanisme "
-        "d'auto-attention. En complément, [Source 2] introduit BERT pour le pré-entraînement bidirectionnel."
+    mock_llm_output = json.dumps(
+        {
+            "answer": "Selon [Source 1], le Transformer repose uniquement sur l'auto-attention. "
+            "En complément, [Source 2] introduit BERT pour le pré-entraînement bidirectionnel.",
+            "citations": [
+                {"source": 1, "quote": "relying entirely on self-attention"},
+                {"source": 2, "quote": "pre-train deep bidirectional representations"},
+            ],
+        }
     )
 
     mock_client = MagicMock()
@@ -71,6 +78,8 @@ def test_search_then_rag_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
         title="Attention Is All You Need",
         source="/data/papers/attention.pdf",
         chunk_index=3,
+        source_number=1,
+        quotes=("relying entirely on self-attention",),
     )
 
     # Check that Citation 2 matches SearchResult 2
@@ -79,7 +88,11 @@ def test_search_then_rag_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
         title="BERT: Pre-training of Deep Bidirectional Transformers",
         source="/data/papers/bert.pdf",
         chunk_index=1,
+        source_number=2,
+        quotes=("pre-train deep bidirectional representations",),
     )
+    # The JSON schema reached the Ollama client as its `format` constraint.
+    assert set(mock_client.chat.call_args.kwargs["format"]["properties"]) == {"answer", "citations"}
 
 
 @pytest.mark.skipif(

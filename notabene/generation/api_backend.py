@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, field
 import logging
+import re
+from typing import Any
 
 import httpx
 import openai
@@ -18,6 +20,22 @@ logger = logging.getLogger("notabene.generation.api_backend")
 DEFAULT_API_BASE_URL: str = "https://api.openai.com/v1"
 DEFAULT_API_MODEL_NAME: str = "gpt-4o-mini"
 DEFAULT_API_TIMEOUT: float = 60.0
+
+
+def _schema_name(json_schema: dict[str, Any]) -> str:
+    """Name required by ``response_format``: the schema title, restricted to [A-Za-z0-9_-]."""
+    title = str(json_schema.get("title") or "response")
+    return re.sub(r"[^A-Za-z0-9_-]", "_", title)[:64]
+
+
+def _is_format_rejection(err: openai.APIStatusError) -> bool:
+    """True when a 400/422 error is about structured output, not about the prompt itself.
+
+    Retrying without ``response_format`` only helps in that case; a context
+    length or parameter error would just fail a second time.
+    """
+    text = f"{err} {err.body}".lower()
+    return any(marker in text for marker in ("response_format", "json_schema", "schema"))
 
 
 @dataclass(frozen=True)
@@ -96,13 +114,22 @@ class APIBackend:
             logger.debug("API backend at '%s' is unavailable: %s", self.base_url, err)
             return False
 
-    def chat(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+    def chat(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.1,
+        json_schema: dict[str, Any] | None = None,
+    ) -> str:
         """Send chat messages to the external API and return the raw textual response.
 
         Args:
             system_prompt: System instruction prompt.
             user_prompt: User input prompt or context.
             temperature: Sampling temperature (default: 0.1).
+            json_schema: Optional JSON schema the reply must follow, sent as
+                ``response_format``. Providers that reject that parameter get
+                the request again without it (the prompt still asks for JSON).
 
         Returns:
             Raw response text from the model.
@@ -119,16 +146,36 @@ class APIBackend:
             self.base_url,
             temperature,
         )
+        request: dict[str, Any] = {
+            "model": self.model_name,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": temperature,
+        }
+        if json_schema is not None:
+            request["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": _schema_name(json_schema),
+                    "schema": {key: value for key, value in json_schema.items() if key != "title"},
+                },
+            }
         try:
             client = self._get_client()
-            response = client.chat.completions.create(
-                model=self.model_name,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                temperature=temperature,
-            )
+            try:
+                response = client.chat.completions.create(**request)
+            except (openai.BadRequestError, openai.UnprocessableEntityError) as err:
+                if "response_format" not in request or not _is_format_rejection(err):
+                    raise
+                logger.info(
+                    "Endpoint '%s' rejected structured output for '%s'; retrying without response_format",
+                    self.base_url,
+                    self.model_name,
+                )
+                del request["response_format"]
+                response = client.chat.completions.create(**request)
         except (openai.AuthenticationError, openai.PermissionDeniedError) as err:
             logger.warning("API authentication failed on endpoint '%s'", self.base_url)
             raise APIAuthenticationError(

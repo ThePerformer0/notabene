@@ -439,6 +439,8 @@ def test_ask_tab_shows_answer_and_citations(
             chunk_index=1,
             page_start=4,
             page_end=4,
+            source_number=2,
+            quotes=("Attention is all you need",),
         )
     ]
     fake_answer = RAGAnswer(
@@ -465,6 +467,8 @@ def test_ask_tab_shows_answer_and_citations(
     assert "Transformer Architecture" in all_markdown
     assert "attention.pdf" in all_markdown
     assert "(p. 4)" in all_markdown
+    assert "[Source 2]" in all_markdown  # the answer's source number, not the display order
+    assert "Attention is all you need" not in all_markdown  # unverified quotes are not displayed
 
 
 def test_library_tab_delete_requires_confirmation(

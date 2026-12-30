@@ -115,3 +115,60 @@ def test_ollama_backend_handles_missing_ollama_package(monkeypatch: pytest.Monke
 
     assert "ollama" in str(exc_info.value).lower()
 
+
+
+def test_ollama_backend_passes_the_json_schema_as_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_client = MagicMock()
+    mock_client.chat.return_value.message.content = '{"answer": "ok"}'
+    monkeypatch.setattr("ollama.Client", lambda **kwargs: mock_client)
+    schema = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
+
+    result = OllamaBackend(model_name="llama3.1:8b").chat("Système", "Question", json_schema=schema)
+
+    assert result == '{"answer": "ok"}'
+    assert mock_client.chat.call_args.kwargs["format"] == schema
+
+
+def _response_error(status_code: int) -> Exception:
+    return ollama.ResponseError("cannot unmarshal object into format", status_code)
+
+
+def test_ollama_backend_retries_without_format_on_old_servers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ollama servers older than 0.5 answer 400 to a schema object in `format`."""
+    mock_client = MagicMock()
+    ok = MagicMock()
+    ok.message.content = '{"answer": "ok"}'
+    mock_client.chat.side_effect = [_response_error(400), ok]
+    monkeypatch.setattr("ollama.Client", lambda **kwargs: mock_client)
+
+    result = OllamaBackend().chat("Système", "Question", json_schema={"type": "object"})
+
+    assert result == '{"answer": "ok"}'
+    first, second = mock_client.chat.call_args_list
+    assert "format" in first.kwargs and "format" not in second.kwargs
+    assert second.kwargs["messages"] == first.kwargs["messages"]
+
+
+@pytest.mark.parametrize(("schema", "status"), [(None, 400), ({"type": "object"}, 500)])
+def test_ollama_backend_does_not_retry_other_errors(
+    monkeypatch: pytest.MonkeyPatch, schema: dict | None, status: int
+) -> None:
+    mock_client = MagicMock()
+    mock_client.chat.side_effect = _response_error(status)
+    monkeypatch.setattr("ollama.Client", lambda **kwargs: mock_client)
+
+    with pytest.raises(OllamaUnavailableError):
+        OllamaBackend().chat("Système", "Question", json_schema=schema)
+
+    assert mock_client.chat.call_count == 1
+
+
+def test_ollama_backend_does_not_retry_a_400_unrelated_to_the_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_client = MagicMock()
+    mock_client.chat.side_effect = ollama.ResponseError("prompt too long", 400)
+    monkeypatch.setattr("ollama.Client", lambda **kwargs: mock_client)
+
+    with pytest.raises(OllamaUnavailableError):
+        OllamaBackend().chat("Système", "Question", json_schema={"type": "object"})
+
+    assert mock_client.chat.call_count == 1

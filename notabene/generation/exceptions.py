@@ -123,3 +123,30 @@ class APIRateLimitError(GenerationError):
             or "Limite de requêtes atteinte (429), réessayez dans quelques instants ou vérifiez votre quota."
         )
         super().__init__(formatted_message, cause=cause)
+
+
+class StructuredOutputError(GenerationError):
+    """Raised when the model keeps replying with JSON that does not match the expected format."""
+
+    def __init__(
+        self,
+        expected: str,
+        raw_response: str,
+        details: str,
+        cause: Exception | None = None,
+    ) -> None:
+        """Initialize StructuredOutputError.
+
+        Args:
+            expected: Name of the expected output format.
+            raw_response: Last raw reply of the model.
+            details: Human-readable validation errors of the last reply.
+            cause: Optional root cause exception (the last ValidationError).
+        """
+        self.expected = expected
+        self.raw_response = raw_response
+        self.details = details
+        super().__init__(
+            f"Le modèle n'a pas produit de réponse au format attendu ({expected}) malgré une nouvelle tentative.\n{details}",
+            cause=cause,
+        )

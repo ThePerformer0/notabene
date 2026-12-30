@@ -8,9 +8,10 @@ dependencies = [
     "pymupdf>=1.24",
     "trafilatura>=1.9",
     "chromadb>=0.5",
+    "pydantic>=2",
     "sentence-transformers>=3.0",
     "rich>=13.7",
-    "ollama>=0.3",
+    "ollama>=0.4.4",  # JSON-schema `format` (needs an Ollama server >= 0.5 to be enforced)
     "openai>=1.0",
     "streamlit>=1.35",
 ]

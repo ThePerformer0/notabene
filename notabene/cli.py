@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.status import Status
 from rich.table import Table
@@ -496,15 +497,18 @@ def ask_question(
         )
 
     console.print("\n[bold cyan]Réponse :[/bold cyan]")
-    console.print(rag_answer.answer)
+    console.print(rag_answer.answer, markup=False, highlight=False)
 
     if rag_answer.citations:
         console.print("\n[bold green]Sources citées :[/bold green]")
-        for i, cit in enumerate(rag_answer.citations, start=1):
+        for cit in rag_answer.citations:
             doc_title = cit.title if cit.title else Path(cit.source).name if cit.source.endswith(".pdf") else cit.source
+            location = format_chunk_location(cit.page_start, cit.page_end, cit.chunk_index)
             console.print(
-                f"  [{i}] [bold]{doc_title}[/bold] (source: {cit.source}, {format_chunk_location(cit.page_start, cit.page_end, cit.chunk_index)})"
+                f"  \\[Source {cit.source_number}] [bold]{escape(doc_title)}[/bold] "
+                f"(source: {escape(cit.source)}, {location})"
             )
+
     elif "aucune information trouvée" not in rag_answer.answer.lower():
         console.print("\n[yellow]⚠ Le modèle n'a cité aucune source spécifique pour cette réponse.[/yellow]")
 

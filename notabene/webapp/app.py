@@ -733,10 +733,11 @@ def main() -> None:
 
                     if rag_answer.citations:
                         st.markdown("### :material/format_quote: Cited Sources")
-                        for i, cit in enumerate(rag_answer.citations, start=1):
+                        for cit in rag_answer.citations:
                             title = cit.title if cit.title else Path(cit.source).name if cit.source.endswith(".pdf") else cit.source
                             location = format_chunk_location(cit.page_start, cit.page_end, cit.chunk_index)
-                            st.markdown(f"**[{i}]** `{title}` — *Source: {cit.source}* ({location})")
+                            st.markdown(f"**[Source {cit.source_number}]** `{title}` — *Source: {cit.source}* ({location})")
+
                     elif "no information found" not in rag_answer.answer.lower() and "aucune information" not in rag_answer.answer.lower():
                         st.warning(
                             "The model did not cite any specific sources for this answer.",

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import logging
+from typing import Any
 
 import httpx
 
@@ -71,13 +72,21 @@ class OllamaBackend:
             logger.debug("Ollama server at '%s' is unreachable: %s", self.host, err)
             return False
 
-    def chat(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+    def chat(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.1,
+        json_schema: dict[str, Any] | None = None,
+    ) -> str:
         """Send chat messages to Ollama and return the raw textual response.
 
         Args:
             system_prompt: System instruction prompt.
             user_prompt: User input prompt or context.
             temperature: Sampling temperature (default: 0.1).
+            json_schema: Optional JSON schema the reply must follow; Ollama
+                turns it into a grammar that constrains generation.
 
         Returns:
             Raw response text from the model.
@@ -99,16 +108,32 @@ class OllamaBackend:
             self.host,
             temperature,
         )
+        request: dict[str, Any] = {
+            "model": self.model_name,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "options": {"temperature": temperature},
+        }
+        if json_schema is not None:
+            request["format"] = json_schema
         try:
             client = ollama.Client(host=self.host, timeout=self.timeout)
-            response = client.chat(
-                model=self.model_name,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                options={"temperature": temperature},
-            )
+            try:
+                response = client.chat(**request)
+            except _OllamaResponseError as err:
+                # Servers older than 0.5 reject a schema object as `format` (HTTP 400):
+                # ask again without it; the prompt still requests JSON and the reply is validated.
+                if (
+                    "format" not in request
+                    or getattr(err, "status_code", None) != 400
+                    or "format" not in str(err).lower()
+                ):
+                    raise
+                logger.info("Ollama at '%s' rejected the JSON schema; retrying without `format`", self.host)
+                del request["format"]
+                response = client.chat(**request)
         except _OllamaResponseError as err:
             if getattr(err, "status_code", None) == 404 or "not found" in str(err).lower():
                 logger.warning("Model '%s' not found in Ollama: %s", self.model_name, err)

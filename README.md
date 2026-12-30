@@ -83,6 +83,8 @@ Each module (`ingestion`, `processing`, `storage`, `generation`) is completely d
 
 Storage is split between **what is precious** and **what can be recomputed**. The SQLite library (`notabene/library`) is the source of truth: each document's metadata and its extracted text, page by page, in a versioned schema. ChromaDB is only a vector index derived from it: `notab reindex` rebuilds it from the library without re-downloading or re-extracting anything, for instance after changing the chunk size. An import writes the index first and the library second, and removes the new chunks if the library write fails, so a document is never searchable without being recorded.
 
+LLM replies are **structured and validated**, not parsed with regular expressions. Summaries and RAG answers are declared as Pydantic models (`SummaryPayload`, `RAGPayload`); `generation/structured.py` turns each into a portable JSON schema that the backend enforces when it can (Ollama's `format`, the OpenAI-compatible `response_format`), validates the reply, and on failure asks the model once more with the validation errors. A RAG answer lists, for each source it cites, the passages the model says it copied word for word: they are the basis of the upcoming citation check.
+
 ---
 
 ## 🛠️ Tech Stack
@@ -96,6 +98,7 @@ Storage is split between **what is precious** and **what can be recomputed**. Th
 | **Document Library** | SQLite (`sqlite3`, standard library) | Source of truth: metadata and page texts |
 | **Vector Database** | ChromaDB | Rebuildable cosine-similarity index |
 | **LLM Generation** | Ollama (local) or OpenAI-compatible API | Structured synthesis, grounded RAG |
+| **Structured Output** | Pydantic v2 + JSON Schema | Validated LLM replies, one corrective retry |
 | **Terminal CLI** | Typer + Rich | Colorized terminal UI with tables & panels |
 | **Web Interface** | Streamlit | Responsive tabbed interface with Material symbols |
 

@@ -1,17 +1,67 @@
-"""Backend-agnostic service for structured document summarization and RAG Q&A."""
+"""Backend-agnostic service for structured document summarization and RAG Q&A.
+
+Both tasks ask the model for JSON validated against a Pydantic model (see
+``generation.structured``), instead of parsing free text with regular
+expressions.
+"""
 
 from dataclasses import dataclass
 import logging
 import re
+from typing import Annotated
+
+from pydantic import BaseModel, Field, StringConstraints
 
 from notabene.generation.base import GenerationBackend
+from notabene.generation.structured import generate_structured
 from notabene.processing.page_mapping import format_chunk_location
 from notabene.storage.chroma_store import SearchResult
 
 logger = logging.getLogger("notabene.generation.rag_service")
 
 MAX_CONTEXT_CHUNKS: int = 8
-DEFAULT_FALLBACK_FIELD_VALUE: str = "Non déterminé par le modèle"
+
+NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+Text = Annotated[str, StringConstraints(strip_whitespace=True)]
+
+MISSING_SUMMARY_FIELD: str = "—"
+"""Shown for a summary field the model left empty (e.g. no limitations stated)."""
+
+
+class SummaryPayload(BaseModel):
+    """JSON reply expected from the model for a structured summary.
+
+    Every key is required, but a field may be empty: a paper may state no
+    limitations, and three good fields are better than no summary at all.
+    """
+
+    problem: Text = Field(description="Problème ou question de recherche traité")
+    method: Text = Field(description="Méthode, approche ou données utilisées")
+    key_result: Text = Field(description="Résultat clé, découverte ou contribution principale")
+    limitations: Text = Field(description="Limites reconnues, hypothèses restrictives ou perspectives")
+
+
+class QuotedCitation(BaseModel):
+    """One source used in a RAG answer, with a passage copied from it.
+
+    Kept lenient: a wrong source number or an empty quote only invalidates
+    this entry (ignored when citations are built), not the whole answer.
+    """
+
+    source: int = Field(description="Numéro N de la source citée, comme dans [Source N]")
+    quote: Text = Field(
+        default="", description="Courte phrase de la source, recopiée mot pour mot, qui justifie l'affirmation"
+    )
+
+
+class RAGPayload(BaseModel):
+    """JSON reply expected from the model for a grounded answer."""
+
+    answer: NonEmptyText = Field(description="Réponse rédigée, avec les marqueurs [Source N]")
+    citations: list[QuotedCitation] = Field(
+        default_factory=list,
+        description="Une entrée par passage utilisé ; liste vide si les sources ne permettent pas de répondre",
+    )
 
 
 @dataclass(frozen=True)
@@ -23,7 +73,7 @@ class StructuredSummary:
         method: Methodological approach, algorithms, or datasets used.
         key_result: Primary result, key findings, or core contributions.
         limitations: Explicit limitations, restrictive assumptions, or open issues.
-        raw_response: Complete raw textual response from the LLM.
+        raw_response: Raw reply of the LLM (the JSON object it returned).
     """
 
     problem: str
@@ -42,16 +92,21 @@ class Citation:
         title: Document title or None.
         source: File path or URL of the document origin.
         chunk_index: Index of the cited chunk within the document.
+        source_number: N of the [Source N] markers referring to this chunk in the answer.
         page_start: 1-indexed first page of the cited chunk, or None when unknown.
         page_end: 1-indexed last page of the cited chunk, or None when unknown.
+        quotes: Passages the model says it copied from the chunk (not verified
+            here); empty when the answer cites the source without quoting it.
     """
 
     document_id: str
     title: str | None
     source: str
     chunk_index: int
+    source_number: int
     page_start: int | None = None
     page_end: int | None = None
+    quotes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -71,41 +126,6 @@ class RAGAnswer:
     model_name: str
 
 
-def _parse_summary_response(raw: str) -> StructuredSummary:
-    """Parse structured summary fields from the raw LLM response using regex patterns.
-
-    Tolerant to minor formatting anomalies; substitutes missing fields with a default fallback string.
-
-    Args:
-        raw: Raw textual output from the LLM.
-
-    Returns:
-        StructuredSummary instance populated with extracted or fallback fields.
-    """
-
-    def extract_section(name: str) -> str:
-        pattern = rf"(?i)(?:^|\n)\s*{name}\s*:\s*(.*?)(?=(?:\n\s*(?:PROBLEME|METHODE|RESULTAT|LIMITES)\s*:)|$)"
-        match = re.search(pattern, raw, re.DOTALL)
-        if match:
-            extracted = match.group(1).strip()
-            if extracted:
-                return extracted
-        return DEFAULT_FALLBACK_FIELD_VALUE
-
-    problem = extract_section("PROBLEME")
-    method = extract_section("METHODE")
-    key_result = extract_section("RESULTAT")
-    limitations = extract_section("LIMITES")
-
-    return StructuredSummary(
-        problem=problem,
-        method=method,
-        key_result=key_result,
-        limitations=limitations,
-        raw_response=raw,
-    )
-
-
 def summarize_document(text: str, backend: GenerationBackend) -> StructuredSummary:
     """Generate a structured, research-oriented summary of a document using a generation backend.
 
@@ -115,16 +135,19 @@ def summarize_document(text: str, backend: GenerationBackend) -> StructuredSumma
 
     Returns:
         StructuredSummary containing problem, method, key result, limitations, and raw response.
+
+    Raises:
+        StructuredOutputError: If the model does not return the expected JSON, even after a retry.
+        GenerationError: If the backend fails.
     """
     system_prompt = (
         "Tu es un assistant de recherche académique rigoureux. "
-        "Résume le document fourni en respectant STRICTEMENT le format structuré ci-dessous. "
-        "Ne rajoute aucun commentaire introductif ou conclusif.\n\n"
-        "Format obligatoire :\n"
-        "PROBLEME: [Problème ou question de recherche traité]\n"
-        "METHODE: [Méthode, approche ou données utilisées]\n"
-        "RESULTAT: [Résultat clé, découverte ou contribution principale]\n"
-        "LIMITES: [Limites reconnues, hypothèses restrictives ou perspectives]"
+        "Résume le document fourni et réponds UNIQUEMENT avec un objet JSON contenant ces quatre champs, "
+        "chacun rédigé dans la langue du document, en une à trois phrases :\n"
+        '- "problem" : le problème ou la question de recherche traité ;\n'
+        '- "method" : la méthode, l\'approche ou les données utilisées ;\n'
+        '- "key_result" : le résultat clé, la découverte ou la contribution principale ;\n'
+        '- "limitations" : les limites reconnues, hypothèses restrictives ou perspectives.'
     )
 
     logger.debug(
@@ -133,8 +156,14 @@ def summarize_document(text: str, backend: GenerationBackend) -> StructuredSumma
         backend.model_name,
     )
 
-    raw_content = backend.chat(system_prompt=system_prompt, user_prompt=text, temperature=0.1)
-    return _parse_summary_response(raw_content)
+    payload, raw = generate_structured(backend, system_prompt, text, SummaryPayload)
+    return StructuredSummary(
+        problem=payload.problem or MISSING_SUMMARY_FIELD,
+        method=payload.method or MISSING_SUMMARY_FIELD,
+        key_result=payload.key_result or MISSING_SUMMARY_FIELD,
+        limitations=payload.limitations or MISSING_SUMMARY_FIELD,
+        raw_response=raw,
+    )
 
 
 def answer_with_rag(
@@ -174,13 +203,18 @@ def answer_with_rag(
 
     system_prompt = (
         "Tu es un assistant de recherche académique rigoureux et factuel. "
-        "Réponds à la question de l'utilisateur UNIQUEMENT à partir des sources fournies ci-dessous.\n\n"
+        "Réponds à la question de l'utilisateur UNIQUEMENT à partir des sources fournies.\n\n"
         "Règles strictes :\n"
-        "1. Base ta réponse EXCLUSIVEMENT sur les informations présentes dans les sources ci-dessous.\n"
+        "1. Base ta réponse EXCLUSIVEMENT sur les informations présentes dans les sources.\n"
         "2. Si l'information ne figure pas dans les sources, dis clairement que tu ne disposes pas "
         "de cette information dans les documents indexés. Ne fabrique JAMAIS de réponse.\n"
-        "3. Chaque affirmation doit citer explicitement la ou les sources utilisées sous la forme "
-        "exacte [Source N] (par exemple : [Source 1], [Source 2])."
+        "3. Chaque affirmation cite la ou les sources utilisées sous la forme exacte [Source N].\n"
+        "4. Pour chaque source utilisée, recopie MOT POUR MOT une courte phrase de cette source "
+        "qui justifie ton affirmation, sans la reformuler ni la traduire.\n\n"
+        "Réponds UNIQUEMENT avec un objet JSON contenant :\n"
+        '- "answer" : ta réponse, rédigée dans la langue de la question, avec les marqueurs [Source N] ;\n'
+        '- "citations" : une liste d\'objets {"source": N, "quote": "phrase recopiée"}, '
+        "vide si les sources ne permettent pas de répondre."
     )
 
     user_content = (
@@ -195,37 +229,56 @@ def answer_with_rag(
         len(context_chunks),
     )
 
-    raw_answer = backend.chat(
-        system_prompt=system_prompt,
-        user_prompt=user_content,
-        temperature=0.1,
-    )
+    payload, _raw = generate_structured(backend, system_prompt, user_content, RAGPayload)
+    citations = _build_citations(payload, context_chunks)
 
-    # Extract [Source N] citations present in the generated answer
-    cited_indices = [int(m) for m in re.findall(r"\[Source\s+(\d+)\]", raw_answer, re.IGNORECASE)]
-    seen_indices: set[int] = set()
-    citations: list[Citation] = []
-
-    for idx in cited_indices:
-        if idx not in seen_indices and 1 <= idx <= len(context_chunks):
-            seen_indices.add(idx)
-            matched_res = context_chunks[idx - 1]
-            citations.append(
-                Citation(
-                    document_id=matched_res.document_id,
-                    title=matched_res.title,
-                    source=matched_res.source,
-                    chunk_index=matched_res.chunk_index,
-                    page_start=matched_res.page_start,
-                    page_end=matched_res.page_end,
-                )
-            )
-
-    logger.debug("RAG generation complete: %d citations extracted from answer", len(citations))
+    logger.debug("RAG generation complete: %d citations", len(citations))
 
     return RAGAnswer(
-        answer=raw_answer,
+        answer=payload.answer,
         citations=citations,
         context_chunks_used=len(context_chunks),
         model_name=backend.model_name,
     )
+
+
+def _build_citations(payload: RAGPayload, context_chunks: list[SearchResult]) -> list[Citation]:
+    """Turn the model's citations into one Citation per cited source.
+
+    Each Citation keeps the source number N used in the answer's [Source N]
+    markers and gathers the quotes given for it (duplicates removed). Sources
+    with quotes come first, in the model's order; sources only marked in the
+    answer text follow, without quotes, so that no cited source is lost.
+    Source numbers outside the context are ignored.
+    """
+    quotes_by_source: dict[int, list[str]] = {}
+    for item in payload.citations:
+        if not 1 <= item.source <= len(context_chunks):
+            logger.warning("Model cited unknown source %d (context has %d)", item.source, len(context_chunks))
+            continue
+        quotes = quotes_by_source.setdefault(item.source, [])
+        normalized = {" ".join(q.split()).lower() for q in quotes}
+        if item.quote and " ".join(item.quote.split()).lower() not in normalized:
+            quotes.append(item.quote)
+
+    for match in re.finditer(r"\[Source\s+(\d+)\]", payload.answer, re.IGNORECASE):
+        number = int(match.group(1))
+        if 1 <= number <= len(context_chunks):
+            quotes_by_source.setdefault(number, [])
+
+    citations: list[Citation] = []
+    for number, quotes in quotes_by_source.items():
+        chunk = context_chunks[number - 1]
+        citations.append(
+            Citation(
+                document_id=chunk.document_id,
+                title=chunk.title,
+                source=chunk.source,
+                chunk_index=chunk.chunk_index,
+                source_number=number,
+                page_start=chunk.page_start,
+                page_end=chunk.page_end,
+                quotes=tuple(quotes),
+            )
+        )
+    return citations

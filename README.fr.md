@@ -76,6 +76,8 @@ Chaque module (`ingestion`, `processing`, `storage`, `generation`) est indépend
 
 Le stockage sépare **ce qui est précieux** de **ce qui se recalcule**. La bibliothèque SQLite (`notabene/library`) est la source de vérité : les métadonnées de chaque document et son texte extrait, page par page, dans un schéma versionné. ChromaDB n'est qu'un index vectoriel qui en dérive : `notab reindex` le reconstruit depuis la bibliothèque sans rien retélécharger ni réextraire, par exemple après un changement de taille de passage. Un import écrit d'abord l'index puis la bibliothèque, et retire les passages ajoutés si l'écriture dans la bibliothèque échoue : un document n'est donc jamais trouvable sans être enregistré.
 
+Les réponses du LLM sont **structurées et validées**, et non découpées par expressions régulières. Résumés et réponses RAG sont décrits par des modèles Pydantic (`SummaryPayload`, `RAGPayload`) ; `generation/structured.py` en tire un schéma JSON portable que le moteur impose quand il le peut (`format` d'Ollama, `response_format` des API compatibles OpenAI), valide la réponse et, en cas d'échec, redemande une fois au modèle en lui montrant les erreurs. Une réponse RAG liste, pour chaque source citée, les passages que le modèle dit avoir recopiés mot pour mot : ils serviront de base à la vérification des citations à venir.
+
 Le module `generation` repose sur une interface commune (`GenerationBackend`), avec deux implémentations interchangeables : `OllamaBackend` (local) et `APIBackend` (tout fournisseur compatible OpenAI — OpenAI, Groq, Mistral, DeepSeek, ou OpenRouter pour accéder à Claude/Gemini/autres via une seule clé).
 
 ## Stack technique
@@ -89,6 +91,7 @@ Le module `generation` repose sur une interface commune (`GenerationBackend`), a
 | Bibliothèque de documents | SQLite (`sqlite3`, bibliothèque standard) | Source de vérité : métadonnées et texte des pages |
 | Base vectorielle | ChromaDB | Index reconstructible, similarité cosinus |
 | Génération LLM | Ollama (local) ou API compatible OpenAI | Résumé structuré, génération RAG |
+| Sortie structurée | Pydantic v2 + JSON Schema | Réponses du LLM validées, un nouvel essai correctif |
 | CLI | Typer + Rich | Interface en ligne de commande |
 | Interface web | Streamlit | Interface graphique locale |
 

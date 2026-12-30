@@ -685,9 +685,16 @@ def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch) -> N
     """Verify that ask displays the generated answer along with cited sources."""
     fake_citations = [
         Citation(
-            document_id="doc-1", title="Transformer Paper", source="trans.pdf", chunk_index=2, page_start=3, page_end=4
+            document_id="doc-1",
+            title="Transformer Paper",
+            source="trans.pdf",
+            chunk_index=2,
+            source_number=3,
+            page_start=3,
+            page_end=4,
+            quotes=("relying entirely on self-attention",),
         ),
-        Citation(document_id="doc-2", title="BERT Paper", source="bert.pdf", chunk_index=0),
+        Citation(document_id="doc-2", title="BERT [draft] Paper", source="bert.pdf", chunk_index=0, source_number=1),
     ]
     fake_rag_answer = RAGAnswer(
         answer="Les Transformers utilisent l'auto-attention [Source 1] tandis que BERT est bidirectionnel [Source 2].",
@@ -711,10 +718,14 @@ def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch) -> N
     assert "Les Transformers utilisent l'auto-attention" in result.output
     assert "Sources citées" in result.output
     assert "Transformer Paper" in result.output
-    assert "BERT Paper" in result.output
+    assert "BERT [draft] Paper" in result.output
     assert "pp. 3–4" in result.output
     assert "chunk #2" not in result.output
     assert "chunk #0" in result.output  # no page known: falls back to the chunk number
+    # Numbered like the [Source N] markers of the answer, not by display order.
+    assert "[Source 3] Transformer Paper" in result.output
+    assert "[Source 1] BERT [draft] Paper" in result.output  # brackets in titles are not eaten as markup
+    assert "relying entirely" not in result.output  # unverified quotes are not displayed
 
 
 def test_ask_no_citations_shows_warning(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -851,3 +862,21 @@ def test_ask_top_k_and_api_key_options_are_independent(monkeypatch: pytest.Monke
     assert result.exit_code == 0
     assert captured_kwargs.get("api_key") == "sk-test-key-123"
 
+
+
+def test_ask_prints_model_text_without_interpreting_markup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Model output containing Rich-like tags must neither crash nor lose text."""
+    answer = RAGAnswer(
+        answer="Le tag [bold] reste et [/b] ne casse rien.", citations=[], context_chunks_used=1, model_name="m"
+    )
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
+    monkeypatch.setattr("notabene.cli.create_backend", lambda **kwargs: mock_backend)
+    monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: [])
+    monkeypatch.setattr("notabene.cli.answer_with_rag", lambda question, search_results, backend: answer)
+
+    result = runner.invoke(app, ["ask", "Question ?"])
+
+    assert result.exit_code == 0
+    assert "Le tag [bold] reste et [/b] ne casse rien." in result.output

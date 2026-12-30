@@ -17,6 +17,7 @@ from notabene.generation.exceptions import (
     GenerationError,
     ModelNotFoundError,
     OllamaUnavailableError,
+    StructuredOutputError,
 )
 from notabene.generation.ollama_backend import (
     DEFAULT_MODEL_NAME,
@@ -112,6 +113,7 @@ __all__ = [
     # Exceptions
     "GenerationError",
     "OllamaUnavailableError",
+    "StructuredOutputError",
     "ModelNotFoundError",
     "APIAuthenticationError",
     "APIRequestError",
