@@ -9,6 +9,7 @@ from typing import Any, ParamSpec, TypeVar
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
+from rich.text import Text
 from rich.status import Status
 from rich.table import Table
 import typer
@@ -18,6 +19,7 @@ from notabene.generation import (
     APIAuthenticationError,
     APIRateLimitError,
     APIRequestError,
+    CheckedQuote,
     GenerationError,
     ModelNotFoundError,
     OllamaUnavailableError,
@@ -47,7 +49,9 @@ from notabene.processing import (
     ModelLoadError,
     embed_query,
     format_chunk_location,
+    format_page_range,
 )
+from notabene.processing.quote_matching import QuoteStatus
 from notabene.storage import (
     CollectionAccessError,
     EmptyBatchError,
@@ -58,6 +62,7 @@ from notabene.storage import (
 )
 from notabene.library import Library, LibraryDocument, LibraryError
 from notabene.services import (
+    locate_quote_pages,
     IngestionProgress,
     IngestionResult,
     IngestionStep,
@@ -495,6 +500,10 @@ def ask_question(
             search_results=search_results,
             backend=gen_backend,
         )
+    try:
+        rag_answer = locate_quote_pages(rag_answer, _get_library())
+    except LibraryError as err:  # the library could not even be opened: keep the chunk pages
+        logger.warning("Library unavailable to locate quote pages: %s", err)
 
     console.print("\n[bold cyan]Réponse :[/bold cyan]")
     console.print(rag_answer.answer, markup=False, highlight=False)
@@ -508,9 +517,39 @@ def ask_question(
                 f"  \\[Source {cit.source_number}] [bold]{escape(doc_title)}[/bold] "
                 f"(source: {escape(cit.source)}, {location})"
             )
+            for quote in cit.quotes:
+                console.print(_quote_line(quote), highlight=False)
+        rate = rag_answer.verified_quote_rate
+        if rate is not None:
+            verified = round(rate * len(rag_answer.quotes))
+            console.print(
+                f"\n[dim]Phrases retrouvées mot pour mot dans les sources : {verified}/{len(rag_answer.quotes)}[/dim]"
+            )
 
     elif "aucune information trouvée" not in rag_answer.answer.lower():
         console.print("\n[yellow]⚠ Le modèle n'a cité aucune source spécifique pour cette réponse.[/yellow]")
+
+
+_QUOTE_STATUS_DISPLAY: dict[QuoteStatus, tuple[str, str, str]] = {
+    QuoteStatus.VERIFIED: ("✓", "green", ""),
+    QuoteStatus.APPROXIMATE: ("≈", "yellow", "approchante"),
+    QuoteStatus.NOT_FOUND: ("✗", "red", "introuvable dans la source"),
+}
+
+
+def _quote_line(quote: CheckedQuote) -> Text:
+    """Render a checked quote: status mark, the quote (never read as markup), page and note."""
+    mark, color, note = _QUOTE_STATUS_DISPLAY[quote.status]
+    if quote.found_in_source is not None:
+        mark, color, note = "⚠", "yellow", f"trouvée mot pour mot dans [Source {quote.found_in_source}], pas dans celle-ci"
+    line = Text("      ")
+    line.append(mark, style=f"bold {color}")
+    line.append(f" « {quote.text} »", style="italic")
+    if quote.page_start is not None and quote.page_end is not None:
+        line.append(f" ({format_page_range(quote.page_start, quote.page_end)})")
+    if note:
+        line.append(f" — {note}", style=color)
+    return line
 
 
 if __name__ == "__main__":

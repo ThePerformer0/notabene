@@ -13,7 +13,9 @@ import notabene.library as library_mod
 import notabene.processing as proc_mod
 import notabene.services as services_mod
 import notabene.storage as storage_mod
+from notabene.processing.quote_matching import QuoteStatus
 from notabene.generation import (
+    CheckedQuote,
     Citation,
     OllamaBackend,
     RAGAnswer,
@@ -423,9 +425,16 @@ def test_ask_tab_warns_when_backend_not_verified(
 
 
 def test_ask_tab_shows_answer_and_citations(
-    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch
+    mock_empty_storage: MagicMock, monkeypatch: pytest.MonkeyPatch, app_library: Library
 ) -> None:
     """Verify that ask question generates RAG answer with citation details when backend is verified."""
+    _add_document(
+        app_library,
+        "doc_rag_456",
+        "Transformer Architecture",
+        "attention.pdf",
+        texts=["Introduction.", "Attention is all you need, as the title says."],
+    )
     mock_backend = MagicMock(spec=OllamaBackend)
     mock_backend.model_name = "llama3.1:8b"
     mock_backend.is_available.return_value = True
@@ -437,10 +446,16 @@ def test_ask_tab_shows_answer_and_citations(
             title="Transformer Architecture",
             source="attention.pdf",
             chunk_index=1,
-            page_start=4,
-            page_end=4,
+            page_start=1,
+            page_end=2,
             source_number=2,
-            quotes=("Attention is all you need",),
+            quotes=(
+                CheckedQuote("Attention is all you need", QuoteStatus.VERIFIED, 1.0, 1, 2),
+                CheckedQuote("a *close* copy :red[of] a passage", QuoteStatus.APPROXIMATE, 0.85, 1, 2),
+                CheckedQuote("an invented sentence", QuoteStatus.NOT_FOUND, 0.1),
+                CheckedQuote("a sentence of another source", QuoteStatus.NOT_FOUND, 0.2, found_in_source=1),
+            ),
+            chunk_text="Introduction.\n\nAttention is all you need, as the title says.",
         )
     ]
     fake_answer = RAGAnswer(
@@ -466,9 +481,16 @@ def test_ask_tab_shows_answer_and_citations(
     assert "Transformers use the self-attention mechanism" in all_markdown
     assert "Transformer Architecture" in all_markdown
     assert "attention.pdf" in all_markdown
-    assert "(p. 4)" in all_markdown
+    assert "(pp. 1–2)" in all_markdown
     assert "[Source 2]" in all_markdown  # the answer's source number, not the display order
-    assert "Attention is all you need" not in all_markdown  # unverified quotes are not displayed
+    captions = [c.value for c in at.caption]
+    # The chunk spans pp. 1–2; the library's page texts narrow the verified quote to page 2.
+    assert ":green[✓] “Attention is all you need” (p. 2)" in captions
+    # Model text is escaped, so it is shown as written and not as Markdown.
+    assert r":orange[≈] “a \*close\* copy \:red\[of\] a passage” (pp. 1–2) — :orange[close match]" in captions
+    assert ":red[✗] “an invented sentence” — :red[not found in the source]" in captions
+    assert ":orange[⚠] “a sentence of another source” — :orange[found word for word in Source 1, not in this one]" in captions
+    assert "Quotes found word for word in the sources: 1/4" in captions
 
 
 def test_library_tab_delete_requires_confirmation(

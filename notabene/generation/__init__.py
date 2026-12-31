@@ -27,6 +27,7 @@ from notabene.generation.ollama_backend import (
 )
 from notabene.generation.rag_service import (
     MAX_CONTEXT_CHUNKS,
+    CheckedQuote,
     Citation,
     RAGAnswer,
     StructuredSummary,
@@ -97,6 +98,7 @@ __all__ = [
     "create_backend",
     # Service Dataclasses & Functions
     "StructuredSummary",
+    "CheckedQuote",
     "Citation",
     "RAGAnswer",
     "summarize_document",

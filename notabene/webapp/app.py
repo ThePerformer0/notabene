@@ -1,6 +1,7 @@
 """Streamlit web application for NotaBene: Academic research assistant."""
 
 from contextlib import contextmanager
+import re
 import logging
 import os
 from pathlib import Path
@@ -57,7 +58,9 @@ from notabene.processing import (
     ModelLoadError,
     embed_query,
     format_chunk_location,
+    format_page_range,
 )
+from notabene.processing.quote_matching import QuoteStatus
 from notabene.storage import (
     CollectionAccessError,
     EmptyBatchError,
@@ -68,6 +71,7 @@ from notabene.storage import (
 )
 from notabene.library import Library, LibraryError
 from notabene.services import (
+    locate_quote_pages,
     IngestionProgress,
     IngestionResult,
     IngestionStep,
@@ -254,6 +258,19 @@ def get_cached_collection() -> Any:
     else:
         client = get_chroma_client()
     return get_or_create_collection(client)
+
+
+QUOTE_STATUS_DISPLAY: dict[QuoteStatus, tuple[str, str]] = {
+    QuoteStatus.VERIFIED: (":green[✓]", ""),
+    QuoteStatus.APPROXIMATE: (":orange[≈]", " — :orange[close match]"),
+    QuoteStatus.NOT_FOUND: (":red[✗]", " — :red[not found in the source]"),
+}
+"""Mark and note shown for each checked quote under a cited source."""
+
+
+def escape_markdown(text: str) -> str:
+    """Escape Markdown and Streamlit markup characters so model text is shown as is."""
+    return re.sub(r"([\\`*_{}\[\]()#+\-.!|~$<>:])", r"\\\1", text)
 
 
 @st.cache_resource
@@ -727,6 +744,7 @@ def main() -> None:
                             search_results=search_results,
                             backend=backend,
                         )
+                        rag_answer = locate_quote_pages(rag_answer, get_cached_library())
 
                     st.markdown("### :material/chat: Answer")
                     st.markdown(rag_answer.answer)
@@ -737,6 +755,21 @@ def main() -> None:
                             title = cit.title if cit.title else Path(cit.source).name if cit.source.endswith(".pdf") else cit.source
                             location = format_chunk_location(cit.page_start, cit.page_end, cit.chunk_index)
                             st.markdown(f"**[Source {cit.source_number}]** `{title}` — *Source: {cit.source}* ({location})")
+                            for quote in cit.quotes:
+                                mark, note = QUOTE_STATUS_DISPLAY[quote.status]
+                                if quote.found_in_source is not None:
+                                    mark = ":orange[⚠]"
+                                    note = f" — :orange[found word for word in Source {quote.found_in_source}, not in this one]"
+                                page = (
+                                    f" ({format_page_range(quote.page_start, quote.page_end)})"
+                                    if quote.page_start is not None and quote.page_end is not None
+                                    else ""
+                                )
+                                st.caption(f"{mark} “{escape_markdown(quote.text)}”{page}{note}")
+                        rate = rag_answer.verified_quote_rate
+                        if rate is not None:
+                            total = len(rag_answer.quotes)
+                            st.caption(f"Quotes found word for word in the sources: {round(rate * total)}/{total}")
 
                     elif "no information found" not in rag_answer.answer.lower() and "aucune information" not in rag_answer.answer.lower():
                         st.warning(

@@ -1,5 +1,6 @@
 """Services package for NotaBene: business workflows shared by the CLI, web app and scripts."""
 
+from notabene.services.citations import locate_quote_pages
 from notabene.services.documents import (
     ReindexProgress,
     ReindexResult,
@@ -17,6 +18,7 @@ from notabene.services.ingestion import (
 )
 
 __all__ = [
+    "locate_quote_pages",
     "IngestionProgress",
     "IngestionResult",
     "IngestionStep",

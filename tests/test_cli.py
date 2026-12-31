@@ -7,11 +7,13 @@ from unittest.mock import MagicMock
 import pytest
 from typer.testing import CliRunner
 
+from notabene.processing.quote_matching import QuoteStatus
 from notabene.cli import app
 from notabene.generation import (
     APIAuthenticationError,
     APIRateLimitError,
     APIRequestError,
+    CheckedQuote,
     Citation,
     OllamaBackend,
     RAGAnswer,
@@ -24,7 +26,7 @@ from notabene.ingestion.exceptions import (
 from notabene.ingestion.pdf import ExtractedPDF, PDFPage
 from notabene.processing.chunking import TextChunk
 from notabene.processing.embeddings import EmbeddedChunk
-from notabene.library import Library
+from notabene.library import Library, LibraryAccessError
 from notabene.services import IngestionResult
 from notabene.storage.chroma_store import SearchResult
 
@@ -681,8 +683,13 @@ def test_summarize_with_api_backend_success(
     mock_summarize.assert_called_once_with("API text content", backend=mock_backend)
 
 
-def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify that ask displays the generated answer along with cited sources."""
+def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch, cli_library: Library) -> None:
+    """Verify that ask displays the generated answer, cited sources and checked quotes."""
+    _record(
+        cli_library,
+        "doc-1",
+        texts=["Intro text.", "The Transformer, relying entirely on self-attention, drops recurrence."],
+    )
     fake_citations = [
         Citation(
             document_id="doc-1",
@@ -690,9 +697,15 @@ def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch) -> N
             source="trans.pdf",
             chunk_index=2,
             source_number=3,
-            page_start=3,
-            page_end=4,
-            quotes=("relying entirely on self-attention",),
+            page_start=1,
+            page_end=2,
+            quotes=(
+                CheckedQuote("relying entirely on self-attention", QuoteStatus.VERIFIED, 1.0, 1, 2),
+                CheckedQuote("a [b]close[/b] copy of a passage", QuoteStatus.APPROXIMATE, 0.85, 1, 2),
+                CheckedQuote("une phrase inventée", QuoteStatus.NOT_FOUND, 0.1),
+                CheckedQuote("une phrase d'une autre source", QuoteStatus.NOT_FOUND, 0.2, found_in_source=1),
+            ),
+            chunk_text="Intro text.\n\nThe Transformer, relying entirely on self-attention, drops recurrence.",
         ),
         Citation(document_id="doc-2", title="BERT [draft] Paper", source="bert.pdf", chunk_index=0, source_number=1),
     ]
@@ -719,13 +732,21 @@ def test_ask_displays_answer_and_citations(monkeypatch: pytest.MonkeyPatch) -> N
     assert "Sources citées" in result.output
     assert "Transformer Paper" in result.output
     assert "BERT [draft] Paper" in result.output
-    assert "pp. 3–4" in result.output
+    assert "pp. 1–2" in result.output
     assert "chunk #2" not in result.output
     assert "chunk #0" in result.output  # no page known: falls back to the chunk number
     # Numbered like the [Source N] markers of the answer, not by display order.
     assert "[Source 3] Transformer Paper" in result.output
     assert "[Source 1] BERT [draft] Paper" in result.output  # brackets in titles are not eaten as markup
-    assert "relying entirely" not in result.output  # unverified quotes are not displayed
+    # Each quote shows its check. The chunk spans pp. 1–2; the library's page texts
+    # narrow the verified quote down to page 2. The approximate one is not in the
+    # stored pages, so it keeps the chunk's range. Model text is never read as markup.
+    assert "✓ « relying entirely on self-attention » (p. 2)" in result.output
+    assert "≈ « a [b]close[/b] copy of a passage » (pp. 1–2) — approchante" in result.output
+    assert "✗ « une phrase inventée » — introuvable dans la source" in result.output
+    unwrapped = " ".join(result.output.split())  # long lines wrap at 80 columns
+    assert "⚠ « une phrase d'une autre source » — trouvée mot pour mot dans [Source 1], pas dans celle-ci" in unwrapped
+    assert "Phrases retrouvées mot pour mot dans les sources : 1/4" in result.output
 
 
 def test_ask_no_citations_shows_warning(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -880,3 +901,36 @@ def test_ask_prints_model_text_without_interpreting_markup(monkeypatch: pytest.M
 
     assert result.exit_code == 0
     assert "Le tag [bold] reste et [/b] ne casse rien." in result.output
+
+
+def test_ask_keeps_the_answer_when_the_library_cannot_be_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer is already generated (and maybe paid for): only the page refinement is lost."""
+    citation = Citation(
+        document_id="doc-1",
+        title="Paper",
+        source="paper.pdf",
+        chunk_index=0,
+        source_number=1,
+        page_start=1,
+        page_end=2,
+        quotes=(CheckedQuote("a quoted passage", QuoteStatus.VERIFIED, 1.0, 1, 2),),
+        chunk_text="a quoted passage",
+    )
+    answer = RAGAnswer(answer="Réponse [Source 1].", citations=[citation], context_chunks_used=1, model_name="m")
+    mock_backend = MagicMock()
+    mock_backend.is_available.return_value = True
+    monkeypatch.setattr("notabene.cli.create_backend", lambda **kwargs: mock_backend)
+    monkeypatch.setattr("notabene.cli.embed_query", lambda q: [0.1] * 4)
+    monkeypatch.setattr("notabene.cli.chroma_search", lambda q, collection, top_k, source_type: [])
+    monkeypatch.setattr("notabene.cli.answer_with_rag", lambda question, search_results, backend: answer)
+
+    def unavailable() -> Library:
+        raise LibraryAccessError(Path("data/notabene.db"), "read-only file system")
+
+    monkeypatch.setattr("notabene.cli._get_library", unavailable)
+
+    result = runner.invoke(app, ["ask", "Question ?"])
+
+    assert result.exit_code == 0
+    assert "Réponse [Source 1]." in result.output
+    assert "✓ « a quoted passage » (pp. 1–2)" in result.output

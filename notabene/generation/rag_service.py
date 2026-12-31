@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from notabene.generation.base import GenerationBackend
 from notabene.generation.structured import generate_structured
 from notabene.processing.page_mapping import format_chunk_location
+from notabene.processing.quote_matching import QuoteStatus, match_quote
 from notabene.storage.chroma_store import SearchResult
 
 logger = logging.getLogger("notabene.generation.rag_service")
@@ -84,6 +85,30 @@ class StructuredSummary:
 
 
 @dataclass(frozen=True)
+class CheckedQuote:
+    """A passage the model claims to have copied, and what checking it found.
+
+    Attributes:
+        text: The passage as the model wrote it.
+        status: Verified, approximate, or not found in the cited chunk.
+        score: Share of the passage's words found in order in the chunk.
+        page_start: 1-indexed first page of the passage, or None when unknown
+            (not found, web page, or not located yet: the citation's pages apply).
+        page_end: 1-indexed last page of the passage, or None when unknown.
+        found_in_source: For a quote not found in its chunk, the number N of
+            another source of the answer that contains it word for word: the
+            text is real, but the model attributed it to the wrong source.
+    """
+
+    text: str
+    status: QuoteStatus
+    score: float
+    page_start: int | None = None
+    page_end: int | None = None
+    found_in_source: int | None = None
+
+
+@dataclass(frozen=True)
 class Citation:
     """A referenced source chunk supporting a generated RAG answer.
 
@@ -95,8 +120,10 @@ class Citation:
         source_number: N of the [Source N] markers referring to this chunk in the answer.
         page_start: 1-indexed first page of the cited chunk, or None when unknown.
         page_end: 1-indexed last page of the cited chunk, or None when unknown.
-        quotes: Passages the model says it copied from the chunk (not verified
-            here); empty when the answer cites the source without quoting it.
+        quotes: Passages the model says it copied from the chunk, each checked
+            against the chunk text; empty when the answer cites the source
+            without quoting it.
+        chunk_text: Text of the cited chunk, as given to the model.
     """
 
     document_id: str
@@ -106,7 +133,8 @@ class Citation:
     source_number: int
     page_start: int | None = None
     page_end: int | None = None
-    quotes: tuple[str, ...] = ()
+    quotes: tuple[CheckedQuote, ...] = ()
+    chunk_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -124,6 +152,19 @@ class RAGAnswer:
     citations: list[Citation]
     context_chunks_used: int
     model_name: str
+
+    @property
+    def quotes(self) -> list[CheckedQuote]:
+        """Every checked quote of the answer, in citation order."""
+        return [quote for citation in self.citations for quote in citation.quotes]
+
+    @property
+    def verified_quote_rate(self) -> float | None:
+        """Share of the answer's quotes found word for word in their source, or None without quotes."""
+        quotes = self.quotes
+        if not quotes:
+            return None
+        return sum(q.status is QuoteStatus.VERIFIED for q in quotes) / len(quotes)
 
 
 def summarize_document(text: str, backend: GenerationBackend) -> StructuredSummary:
@@ -242,11 +283,32 @@ def answer_with_rag(
     )
 
 
+def _check_quote(quote: str, number: int, context_chunks: list[SearchResult]) -> CheckedQuote:
+    """Check one quote against the text of the chunk it is attributed to (source ``number``).
+
+    A found quote inherits the chunk's pages; :func:`notabene.services.citations.locate_quote_pages`
+    can narrow them down with the document's page texts. A quote not found
+    there is looked up word for word in the other sources, so that a real
+    passage filed under the wrong source number is not mistaken for an invented one.
+    """
+    chunk = context_chunks[number - 1]
+    match = match_quote(quote, chunk.text)
+    if match.status is not QuoteStatus.NOT_FOUND:
+        return CheckedQuote(quote, match.status, match.score, chunk.page_start, chunk.page_end)
+    for other_number, other in enumerate(context_chunks, start=1):  # the cited chunk itself cannot match
+        if match_quote(quote, other.text).status is QuoteStatus.VERIFIED:
+            logger.info("Quote attributed to source %d found in source %d: %r", number, other_number, quote)
+            return CheckedQuote(quote, match.status, match.score, found_in_source=other_number)
+    logger.info("Quote not found in source chunk %s#%d: %r", chunk.document_id, chunk.chunk_index, quote)
+    return CheckedQuote(quote, match.status, match.score)
+
+
 def _build_citations(payload: RAGPayload, context_chunks: list[SearchResult]) -> list[Citation]:
     """Turn the model's citations into one Citation per cited source.
 
     Each Citation keeps the source number N used in the answer's [Source N]
-    markers and gathers the quotes given for it (duplicates removed). Sources
+    markers and gathers the quotes given for it (duplicates removed), each
+    checked against the chunk's text. Sources
     with quotes come first, in the model's order; sources only marked in the
     answer text follow, without quotes, so that no cited source is lost.
     Source numbers outside the context are ignored.
@@ -269,6 +331,7 @@ def _build_citations(payload: RAGPayload, context_chunks: list[SearchResult]) ->
     citations: list[Citation] = []
     for number, quotes in quotes_by_source.items():
         chunk = context_chunks[number - 1]
+        checked = tuple(_check_quote(quote, number, context_chunks) for quote in quotes)
         citations.append(
             Citation(
                 document_id=chunk.document_id,
@@ -278,7 +341,8 @@ def _build_citations(payload: RAGPayload, context_chunks: list[SearchResult]) ->
                 source_number=number,
                 page_start=chunk.page_start,
                 page_end=chunk.page_end,
-                quotes=tuple(quotes),
+                quotes=checked,
+                chunk_text=chunk.text,
             )
         )
     return citations

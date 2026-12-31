@@ -6,9 +6,11 @@ from typing import Any
 
 import pytest
 
+from notabene.processing.quote_matching import QuoteStatus
 from notabene.generation.exceptions import StructuredOutputError
 from notabene.generation.rag_service import (
     MAX_CONTEXT_CHUNKS,
+    CheckedQuote,
     Citation,
     RAGAnswer,
     StructuredSummary,
@@ -53,6 +55,10 @@ class FakeBackend:
         if self.responses:
             return self.responses.pop(0)
         return self.response_text
+
+
+def _texts(citation: Citation) -> tuple[str, ...]:
+    return tuple(q.text for q in citation.quotes)
 
 
 def _create_mock_search_results(count: int) -> list[SearchResult]:
@@ -228,7 +234,8 @@ def test_answer_with_rag_returns_quoted_citations_in_the_model_order() -> None:
             source="/path/to/paper_2.pdf",
             chunk_index=2,
             source_number=3,
-            quotes=("content of chunk 2",),
+            quotes=(CheckedQuote("content of chunk 2", QuoteStatus.VERIFIED, 1.0),),
+            chunk_text=results[2].text,
         ),
         Citation(
             document_id="doc-000",
@@ -236,7 +243,8 @@ def test_answer_with_rag_returns_quoted_citations_in_the_model_order() -> None:
             source="/path/to/paper_0.pdf",
             chunk_index=0,
             source_number=1,
-            quotes=("content of chunk 0",),
+            quotes=(CheckedQuote("content of chunk 0", QuoteStatus.VERIFIED, 1.0),),
+            chunk_text=results[0].text,
         ),
     ]
     schema = backend.chat_calls[0]["json_schema"]
@@ -250,7 +258,7 @@ def test_answer_with_rag_keeps_sources_cited_in_the_text_without_a_quote() -> No
 
     rag_answer = answer_with_rag("Question ?", search_results=results, backend=backend)
 
-    assert [(c.source_number, c.quotes) for c in rag_answer.citations] == [(1, ("chunk 0",)), (2, ())]
+    assert [(c.source_number, _texts(c)) for c in rag_answer.citations] == [(1, ("chunk 0",)), (2, ())]
 
 
 def test_answer_with_rag_ignores_unknown_sources_and_duplicate_quotes() -> None:
@@ -264,7 +272,7 @@ def test_answer_with_rag_ignores_unknown_sources_and_duplicate_quotes() -> None:
 
     rag_answer = answer_with_rag("Question ?", search_results=results, backend=backend)
 
-    assert [(c.source_number, c.quotes) for c in rag_answer.citations] == [(1, ("Same  quote",)), (2, ("other quote",))]
+    assert [(c.source_number, _texts(c)) for c in rag_answer.citations] == [(1, ("Same  quote",)), (2, ("other quote",))]
 
 
 def test_answer_with_rag_groups_several_quotes_of_one_source() -> None:
@@ -276,7 +284,7 @@ def test_answer_with_rag_groups_several_quotes_of_one_source() -> None:
 
     rag_answer = answer_with_rag("Question ?", search_results=results, backend=backend)
 
-    assert [(c.source_number, c.chunk_index, c.quotes) for c in rag_answer.citations] == [
+    assert [(c.source_number, c.chunk_index, _texts(c)) for c in rag_answer.citations] == [
         (3, 2, ("first", "second")),
         (1, 0, ("third",)),
     ]
@@ -327,7 +335,7 @@ def test_answer_with_rag_keeps_the_answer_despite_bad_citation_entries() -> None
     rag_answer = answer_with_rag("Question ?", search_results=results, backend=backend)
 
     assert rag_answer.answer == "Réponse [Source 1]."
-    assert [(c.source_number, c.quotes) for c in rag_answer.citations] == [(1, ()), (2, ("good quote",))]
+    assert [(c.source_number, _texts(c)) for c in rag_answer.citations] == [(1, ()), (2, ("good quote",))]
     assert len(backend.chat_calls) == 1
 
 
@@ -376,3 +384,72 @@ def test_answer_with_rag_citations_carry_the_page_range() -> None:
     rag = answer_with_rag("question ?", results, backend)
 
     assert [(c.chunk_index, c.page_start, c.page_end) for c in rag.citations] == [(5, 6, 7), (0, 1, 1)]
+
+
+def test_answer_with_rag_checks_each_quote_against_its_chunk() -> None:
+    """Chunk i reads: "Textual content of chunk i describing experimental methods and findings."."""
+    results = _create_mock_search_results(count=2)
+    results[0] = SearchResult(**{**results[0].__dict__, "page_start": 3, "page_end": 4})
+    backend = FakeBackend(
+        response_text=_rag_json(
+            "A [Source 1], B [Source 2].",
+            [
+                (1, "content of chunk 0 describing"),  # verbatim
+                (1, "content of chunk 0 describing theoretical methods and findings"),  # one word changed
+                (2, "content of chunk 0 describing"),  # verbatim, but from the other chunk
+                (1, "an invented sentence"),  # not in the chunk: no page, even though the chunk has pages
+            ],
+        )
+    )
+
+    rag_answer = answer_with_rag("Question ?", search_results=results, backend=backend)
+
+    first, second = rag_answer.citations
+    assert [(q.status, q.page_start, q.page_end) for q in first.quotes] == [
+        (QuoteStatus.VERIFIED, 3, 4),  # pages of the chunk, until narrowed by the library
+        (QuoteStatus.APPROXIMATE, 3, 4),
+        (QuoteStatus.NOT_FOUND, None, None),
+    ]
+    assert first.quotes[1].score == pytest.approx(8 / 9)  # 8 of its 9 words, in order
+    assert [(q.status, q.page_start) for q in second.quotes] == [(QuoteStatus.NOT_FOUND, None)]
+    assert rag_answer.verified_quote_rate == pytest.approx(1 / 4)
+    assert [q.text for q in rag_answer.quotes] == [
+        "content of chunk 0 describing",
+        "content of chunk 0 describing theoretical methods and findings",
+        "an invented sentence",
+        "content of chunk 0 describing",
+    ]
+
+
+def test_verified_quote_rate_is_none_without_quotes() -> None:
+    results = _create_mock_search_results(count=1)
+    backend = FakeBackend(response_text=_rag_json("A [Source 1].", []))
+
+    rag_answer = answer_with_rag("Question ?", search_results=results, backend=backend)
+
+    assert rag_answer.quotes == []
+    assert rag_answer.verified_quote_rate is None
+
+
+def test_a_real_quote_filed_under_the_wrong_source_is_flagged_as_misattributed() -> None:
+    """Small models often get the number wrong: the text is real, only its source is not."""
+    results = _create_mock_search_results(count=3)
+    backend = FakeBackend(
+        response_text=_rag_json(
+            "A [Source 1].",
+            [
+                (1, "Textual content of chunk 2 describing"),  # verbatim from source 3
+                (1, "an invented sentence"),  # nowhere
+                # Approximate in source 2 ("theoretical" for "experimental"): not enough to say it comes from there.
+                (1, "content of chunk 1 describing theoretical methods and findings"),
+            ],
+        )
+    )
+
+    rag_answer = answer_with_rag("Question ?", search_results=results, backend=backend)
+
+    misattributed, invented, close_elsewhere = rag_answer.citations[0].quotes
+    assert (misattributed.status, misattributed.found_in_source, misattributed.page_start) == (QuoteStatus.NOT_FOUND, 3, None)
+    assert (invented.status, invented.found_in_source) == (QuoteStatus.NOT_FOUND, None)
+    assert (close_elsewhere.status, close_elsewhere.found_in_source) == (QuoteStatus.NOT_FOUND, None)
+    assert rag_answer.verified_quote_rate == 0.0  # a wrong attribution is not a verified citation

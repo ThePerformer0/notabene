@@ -6,7 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from notabene.processing.quote_matching import QuoteStatus
 from notabene.generation import (
+    CheckedQuote,
     Citation,
     OllamaBackend,
     RAGAnswer,
@@ -79,7 +81,8 @@ def test_search_then_rag_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
         source="/data/papers/attention.pdf",
         chunk_index=3,
         source_number=1,
-        quotes=("relying entirely on self-attention",),
+        quotes=(CheckedQuote("relying entirely on self-attention", QuoteStatus.VERIFIED, 1.0),),
+        chunk_text=search_results[0].text,
     )
 
     # Check that Citation 2 matches SearchResult 2
@@ -89,7 +92,8 @@ def test_search_then_rag_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
         source="/data/papers/bert.pdf",
         chunk_index=1,
         source_number=2,
-        quotes=("pre-train deep bidirectional representations",),
+        quotes=(CheckedQuote("pre-train deep bidirectional representations", QuoteStatus.VERIFIED, 1.0),),
+        chunk_text=search_results[1].text,
     )
     # The JSON schema reached the Ollama client as its `format` constraint.
     assert set(mock_client.chat.call_args.kwargs["format"]["properties"]) == {"answer", "citations"}
