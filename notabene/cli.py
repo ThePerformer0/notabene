@@ -552,5 +552,35 @@ def _quote_line(quote: CheckedQuote) -> Text:
     return line
 
 
+_ALL_INTERFACES: frozenset[str] = frozenset({"0.0.0.0", "::"})
+
+
+@app.command(name="serve")
+def serve(
+    host: str = typer.Option(
+        "127.0.0.1",
+        "--host",
+        help="Interface to listen on. To accept other machines (0.0.0.0), also list the names they use "
+        "in NOTABENE_ALLOWED_HOSTS.",
+    ),
+    port: int = typer.Option(8000, "--port", "-p", help="Port to listen on."),
+    reload: bool = typer.Option(False, "--reload", help="Restart on code changes (development)."),
+) -> None:
+    """Start the HTTP API (documentation at /docs), configured by NOTABENE_* environment variables."""
+    import uvicorn  # only needed by this command
+
+    from notabene.api.settings import Settings
+
+    allowed_hosts = Settings.from_env().allowed_hosts
+    display_host = "127.0.0.1" if host in _ALL_INTERFACES else host
+    console.print(f"[cyan]API NotaBene sur http://{display_host}:{port} (documentation : /docs)[/cyan]")
+    if "*" not in allowed_hosts and (host in _ALL_INTERFACES or display_host not in allowed_hosts):
+        console.print(
+            f"[yellow]Attention :[/yellow] seuls les noms d'hôte {', '.join(allowed_hosts)} sont servis. "
+            "Pour joindre l'API par un autre nom ou une autre adresse, ajoutez-les à NOTABENE_ALLOWED_HOSTS."
+        )
+    uvicorn.run("notabene.api.app:create_app", factory=True, host=host, port=port, reload=reload)
+
+
 if __name__ == "__main__":
     app()

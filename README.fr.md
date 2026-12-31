@@ -44,7 +44,7 @@ Pendant la rédaction d'un mémoire de recherche (état de l'art sur l'analyse d
 - **Citations vérifiées** : chaque phrase que le modèle prétend citer est recherchée dans la source, sans aucun modèle : ✓ vérifiée, ≈ approchante ou ✗ introuvable (probablement inventée), et localisée à sa page exacte
 - **Déduplication** automatique par hash de contenu (évite de ré-indexer un document déjà traité)
 - **Moteur de génération interchangeable** : Ollama en local par défaut (gratuit, privé), ou une clé API externe compatible OpenAI si tu préfères une meilleure qualité/vitesse
-- **Deux interfaces** : une CLI complète (`notab`) et une interface web locale (Streamlit) pour qui n'est pas à l'aise avec un terminal
+- **Trois interfaces** : une CLI complète (`notab`), une interface web locale (Streamlit) pour qui n'est pas à l'aise avec un terminal, et une API HTTP documentée (FastAPI)
 
 ## Architecture
 
@@ -97,6 +97,7 @@ Le module `generation` repose sur une interface commune (`GenerationBackend`), a
 | Sortie structurée | Pydantic v2 + JSON Schema | Réponses du LLM validées, un nouvel essai correctif |
 | CLI | Typer + Rich | Interface en ligne de commande |
 | Interface web | Streamlit | Interface graphique locale |
+| API HTTP | FastAPI + Uvicorn | Routes REST, documentation OpenAPI sur `/docs` |
 
 Tout tourne en local par défaut, sans clé API ni service payant obligatoire.
 
@@ -174,6 +175,30 @@ Chaque réponse s'appuie strictement sur les passages pertinents de vos document
 
 ### Résumé structuré de document
 Synthèse d'un article en 4 quadrants d'analyse (Problème, Méthode, Résultat clé, Limites) :
+
+## Utilisation — API HTTP
+
+Les mêmes services sont exposés par une API REST, pour un front web ou tout autre client :
+
+```bash
+notab serve            # http://127.0.0.1:8000, documentation interactive sur /docs
+```
+
+| Méthode | Chemin | Rôle |
+|---|---|---|
+| `GET` | `/health` | État de la bibliothèque, de l'index vectoriel et du modèle |
+| `GET` | `/documents` | Liste des documents |
+| `GET` | `/documents/{id}` | Métadonnées d'un document |
+| `POST` | `/documents` | Envoi d'un PDF (champ multipart `file`) : 201 s'il est indexé, 200 s'il l'était déjà |
+| `DELETE` | `/documents/{id}` | Suppression d'un document et de ses chunks |
+| `POST` | `/documents/{id}/summary` | Résumé structuré |
+| `POST` | `/ask` | Réponse sourcée, ses sources et la vérification de chaque citation |
+
+Toutes les erreurs ont la même forme, `{"error": {"code": "...", "message": "..."}}`, avec un `code` stable (`document_not_found`, `pdf_unreadable`, `llm_unavailable`...) et un message générique qui ne révèle jamais de chemin du serveur.
+
+Le serveur se configure par variables d'environnement, jamais par les requêtes, pour qu'aucune clé API ne passe par un navigateur : `NOTABENE_LLM_BACKEND` (`ollama` ou `api`), `NOTABENE_LLM_MODEL`, `NOTABENE_API_KEY`, `NOTABENE_API_BASE_URL`, `NOTABENE_OLLAMA_HOST`, `NOTABENE_LIBRARY_PATH`, `NOTABENE_CHROMA_DIR`, `NOTABENE_MAX_UPLOAD_MB` (50 par défaut).
+
+Une API locale est joignable par toutes les pages web ouvertes dans le navigateur, et CORS seul n'empêche ni un formulaire POST envoyé par un autre site, ni une attaque par DNS rebinding. Le serveur ne répond donc qu'aux noms d'hôte de `NOTABENE_ALLOWED_HOSTS` (la machine locale par défaut), refuse les requêtes qui modifient des données quand elles viennent d'une page dont l'origine n'est pas dans `NOTABENE_CORS_ORIGINS`, et coupe un envoi dès qu'il dépasse la limite de taille, avant de l'écrire sur disque.
 
 ---
 

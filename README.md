@@ -49,7 +49,7 @@ I didn't want to upload sensitive research drafts to paid proprietary cloud tool
 - ✅ **Verified Quotes**: Every sentence the model claims to quote is checked against the source text, without any model: ✓ verified, ≈ approximate, or ✗ not found (likely made up), and located on its exact page.
 - ⚡ **Content-Hash Deduplication**: Automatic SHA-256 fingerprinting prevents re-indexing documents you've already processed.
 - 🔄 **Dual-Engine LLM Support**: Runs 100% locally with [Ollama](https://ollama.com) (free & private), or connects to any OpenAI-compatible API (OpenAI, Gemini, Groq, Mistral, DeepSeek, OpenRouter).
-- 🖥️ **Two Interfaces**: A blazing-fast rich terminal CLI (`notab`) and a sleek, interactive web dashboard ([Streamlit](https://streamlit.io)).
+- 🖥️ **Three Interfaces**: A blazing-fast rich terminal CLI (`notab`), a sleek, interactive web dashboard ([Streamlit](https://streamlit.io)), and a documented HTTP API ([FastAPI](https://fastapi.tiangolo.com)).
 
 ---
 
@@ -104,6 +104,7 @@ Those quotes are then **checked, not trusted**. `processing/quote_matching.py` l
 | **Structured Output** | Pydantic v2 + JSON Schema | Validated LLM replies, one corrective retry |
 | **Terminal CLI** | Typer + Rich | Colorized terminal UI with tables & panels |
 | **Web Interface** | Streamlit | Responsive tabbed interface with Material symbols |
+| **HTTP API** | FastAPI + Uvicorn | REST endpoints, OpenAPI docs at `/docs` |
 
 ---
 
@@ -206,12 +207,43 @@ Extract the 4 core pillars of any research paper in seconds:
 
 ---
 
+## 🔌 Usage — HTTP API
+
+The same services are exposed as a REST API, for a web front end or any other client:
+
+```bash
+notab serve            # http://127.0.0.1:8000, interactive documentation at /docs
+```
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | State of the library, the vector index and the language model |
+| `GET` | `/documents` | List the documents |
+| `GET` | `/documents/{id}` | One document's metadata |
+| `POST` | `/documents` | Upload a PDF (multipart field `file`): 201 when indexed, 200 when already there |
+| `DELETE` | `/documents/{id}` | Remove a document and its chunks |
+| `POST` | `/documents/{id}/summary` | Structured summary |
+| `POST` | `/ask` | Grounded answer, its sources, and the check of every quote |
+
+```bash
+curl -X POST http://127.0.0.1:8000/ask -H "Content-Type: application/json" \
+     -d '{"question": "Does sparse attention hurt accuracy?"}'
+```
+
+Every error has the same shape, `{"error": {"code": "...", "message": "..."}}`, with a stable `code` (`document_not_found`, `pdf_unreadable`, `llm_unavailable`...) and a generic message that never exposes server paths.
+
+The server is configured through environment variables, never through requests, so no API key travels through a browser: `NOTABENE_LLM_BACKEND` (`ollama` or `api`), `NOTABENE_LLM_MODEL`, `NOTABENE_API_KEY`, `NOTABENE_API_BASE_URL`, `NOTABENE_OLLAMA_HOST`, `NOTABENE_LIBRARY_PATH`, `NOTABENE_CHROMA_DIR`, `NOTABENE_MAX_UPLOAD_MB` (50 by default).
+
+A local API is reachable by every web page the user opens, and CORS alone does not stop a cross-site form POST or a DNS-rebinding attack. The server therefore only answers to the host names in `NOTABENE_ALLOWED_HOSTS` (the local machine by default), refuses state-changing requests sent by a page whose origin is not in `NOTABENE_CORS_ORIGINS`, and cuts off a request body as soon as it exceeds the upload limit, before it is written to disk.
+
+---
+
 ## 🧪 Testing & Code Quality
 
 NotaBene enforces strict software engineering standards:
 - **100% hermetic unit tests**: Zero network calls, zero unmocked LLM requests, and zero real disk writes during testing.
 - **Strong typing**: Full type annotations and `frozen=True` domain dataclasses.
-- **Typed exception hierarchy**: No bare `except Exception` blocks anywhere in the codebase.
+- **Typed exception hierarchy**: No bare `except Exception` blocks, except the HTTP API's last-resort handler, which turns a bug into a clean 500 response.
 
 Run the test suite with coverage:
 ```bash
